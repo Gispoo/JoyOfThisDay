@@ -1,0 +1,46 @@
+Traceback (most recent call last):
+  File "C:\JoyOfThisDay\main.py", line 54, in <module>
+    asyncio.run(main())
+  File "C:\Python311\Lib\asyncio\runners.py", line 190, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "C:\Python311\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python311\Lib\asyncio\base_events.py", line 654, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "C:\JoyOfThisDay\main.py", line 18, in main
+    settings = Settings()
+               ^^^^^^^^^^
+  File "C:\JoyOfThisDay\.venv\Lib\site-packages\pydantic_settings\main.py", line 144, in __init__
+    super().__init__(
+  File "C:\JoyOfThisDay\.venv\Lib\site-packages\pydantic\main.py", line 176, in __init__
+    self.__pydantic_validator__.validate_python(data, self_instance=self)
+pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings
+admin_chat_id
+  Extra inputs are not permitted [type=extra_forbidden, input_value='1257659955', input_type=str]
+    For further information visit https://errors.pydantic.dev/2.7/v/extra_forbidden
+Traceback (most recent call last):
+  File "C:\JoyOfThisDay\main.py", line 54, in <module>
+    asyncio.run(main())
+  File "C:\Python311\Lib\asyncio\runners.py", line 190, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "C:\Python311\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python311\Lib\asyncio\base_events.py", line 654, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "C:\JoyOfThisDay\main.py", line 18, in main
+    settings = Settings()
+               ^^^^^^^^^^
+  File "C:\JoyOfThisDay\.venv\Lib\site-packages\pydantic_settings\main.py", line 144, in __init__
+    super().__init__(
+  File "C:\JoyOfThisDay\.venv\Lib\site-packages\pydantic\main.py", line 176, in __init__
+    self.__pydantic_validator__.validate_python(data, self_instance=self)
+pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings
+admin_chat_id
+  Extra inputs are not permitted [type=extra_forbidden, input_value='1257659955', input_type=str]
+    For further information visit https://errors.pydantic.dev/2.7/v/extra_forbidden

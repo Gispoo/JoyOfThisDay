@@ -1,0 +1,24 @@
+from datetime import datetime
+from sqlalchemy import Integer, Boolean, String, DateTime, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+class UserSettings(Base):
+    __tablename__ = "user_settings"
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    ask_time_hhmm: Mapped[str] = mapped_column(String(5), nullable=False)  # HH:MM
+    tz: Mapped[str] = mapped_column(String(64), nullable=False)           # строка TZ
+
+
+class JoyEntry(Base):
+    __tablename__ = "joy_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
