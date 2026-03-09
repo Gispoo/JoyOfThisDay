@@ -4,11 +4,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 
 from app.db.models import UserSettings
 from app.repositories.interfaces import IUserSettingsRepo
-from app.bot.keyboards import ask_now_kb
+from app.services.prompt_service import PromptService
 
+import logging
+log = logging.getLogger("joybot.scheduler")
 
 class SchedulerService:
     """
@@ -16,9 +19,10 @@ class SchedulerService:
     Легко заменить APScheduler, если захочешь.
     """
 
-    def __init__(self, bot: Bot, settings_repo: IUserSettingsRepo):
+    def __init__(self, bot: Bot, settings_repo: IUserSettingsRepo, prompt_service: PromptService):
         self._bot = bot
         self._settings_repo = settings_repo
+        self._prompt_service = prompt_service
         self._scheduler = AsyncIOScheduler()
 
     async def start(self) -> None:
@@ -60,8 +64,31 @@ class SchedulerService:
         )
 
     async def _send_question(self, user_id: int) -> None:
-        await self._bot.send_message(
-            chat_id=user_id,
-            text="🟡 Радость дня — что сегодня порадовало?",
-            reply_markup=ask_now_kb(),
-        )
+        try:
+            await self._bot.send_message(
+                chat_id=user_id,
+                text="Что сегодня порадовало? 🙂",
+            )
+            await self._prompt_service.mark_pending(user_id)
+
+        except TelegramForbiddenError:
+            log.info("User %s blocked bot. Reminders disabled.", user_id)
+            # Пользователь заблокировал бота — отключаем напоминания
+            await self._settings_repo.set_enabled(user_id, False)
+
+            # Удаляем job этого пользователя из scheduler
+            try:
+                self._scheduler.remove_job(self._job_id(user_id))
+            except Exception:
+                pass
+
+            return
+
+        except TelegramRetryAfter:
+            return
+
+        except TelegramNetworkError:
+            return
+
+        except Exception:
+            return

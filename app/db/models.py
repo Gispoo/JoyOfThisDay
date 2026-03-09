@@ -22,3 +22,9 @@ class JoyEntry(Base):
     user_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
+
+class PendingJoyPrompt(Base):
+    __tablename__ = "pending_joy_prompts"
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asked_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)

@@ -10,7 +10,7 @@ DAILY_OK_HOUR = 12
 
 # анти-дребезг
 RESTART_WINDOW_MINUTES = 10
-MAX_CRASHES_IN_WINDOW = 3
+MAX_CRASHES_IN_WINDOW = 1
 
 LOG_DIR = "logs"
 WATCHER_LOG_FILE = os.path.join(LOG_DIR, "watcher_joybot.log")

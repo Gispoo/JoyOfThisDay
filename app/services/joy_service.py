@@ -46,3 +46,27 @@ class JoyService:
         total = await self._joy_repo.count_by_period(user_id, since)
         items = await self._joy_repo.list_page_by_period(user_id, since, limit, offset)
         return total, items
+
+    async def archive_years(self, user_id: int) -> list[int]:
+        entries = await self._joy_repo.list_by_period(user_id, since=None)
+        years = sorted({e.created_at.year for e in entries}, reverse=True)
+        return years
+
+    async def archive_months(self, user_id: int, year: int) -> list[int]:
+        entries = await self._joy_repo.list_by_period(user_id, since=None)
+        months = sorted({e.created_at.month for e in entries if e.created_at.year == year})
+        return months
+
+    async def list_month_exact(self, user_id: int, year: int, month: int):
+        entries = await self._joy_repo.list_by_period(user_id, since=None)
+        items = [
+            e for e in entries
+            if e.created_at.year == year and e.created_at.month == month
+        ]
+        return sorted(items, key=lambda e: e.created_at)
+    
+    async def page_month_exact(self, user_id: int, year: int, month: int, limit: int, offset: int):
+        items = await self.list_month_exact(user_id, year, month)
+        total = len(items)
+        page_items = items[offset:offset + limit]
+        return total, page_items

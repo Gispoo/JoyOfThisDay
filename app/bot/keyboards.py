@@ -31,14 +31,49 @@ def main_menu_reply_kb(enabled: bool, ask_time_hhmm: str) -> ReplyKeyboardMarkup
 def list_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="Все", callback_data="joy:list:all"),
-            InlineKeyboardButton(text="Год", callback_data="joy:list:year"),
-            InlineKeyboardButton(text="Месяц", callback_data="joy:list:month"),
             InlineKeyboardButton(text="Неделя", callback_data="joy:list:week"),
+            InlineKeyboardButton(text="Месяц", callback_data="joy:list:month"),
+            InlineKeyboardButton(text="Ранее", callback_data="joy:archive:years"),
         ],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open")],
     ])
 
+def list_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="Неделя", callback_data="joy:list:week"),
+            InlineKeyboardButton(text="Месяц", callback_data="joy:list:month"),
+            InlineKeyboardButton(text="Ранее", callback_data="joy:archive:years"),
+        ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open")],
+    ])
+
+def archive_months_kb(year: int, months: list[int]) -> InlineKeyboardMarkup:
+    month_names = {
+        1: "Янв", 2: "Фев", 3: "Мар", 4: "Апр",
+        5: "Май", 6: "Июн", 7: "Июл", 8: "Авг",
+        9: "Сен", 10: "Окт", 11: "Ноя", 12: "Дек",
+    }
+
+    rows = []
+    row = []
+
+    for month in months:
+        row.append(
+            InlineKeyboardButton(
+                text=month_names[month],
+                callback_data=f"joy:archive:month:{year}:{month}"
+            )
+        )
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+
+    if row:
+        rows.append(row)
+
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="joy:archive:years")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def ask_now_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -92,4 +127,102 @@ def list_view_kb(period: str, total: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"✏️ Редактировать ({total})", callback_data=f"joy:edit_mode:{period}:0")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open")],
+    ])
+
+def archive_years_kb(years: list[int]) -> InlineKeyboardMarkup:
+    rows = []
+    row = []
+
+    for year in years:
+        row.append(
+            InlineKeyboardButton(
+                text=str(year),
+                callback_data=f"joy:archive:year:{year}"
+            )
+        )
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+
+    if row:
+        rows.append(row)
+
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="joy:list_menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def archive_months_kb(year: int, months: list[int]) -> InlineKeyboardMarkup:
+    month_names = {
+        1: "Янв", 2: "Фев", 3: "Мар", 4: "Апр",
+        5: "Май", 6: "Июн", 7: "Июл", 8: "Авг",
+        9: "Сен", 10: "Окт", 11: "Ноя", 12: "Дек",
+    }
+
+    rows = []
+    row = []
+
+    for month in months:
+        row.append(
+            InlineKeyboardButton(
+                text=month_names[month],
+                callback_data=f"joy:archive:month:{year}:{month}"
+            )
+        )
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+
+    if row:
+        rows.append(row)
+
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="joy:archive:years")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def archive_entry_view_kb(year: int, month: int, offset: int, total: int, entry_id: int) -> InlineKeyboardMarkup:
+    prev_off = max(0, offset - 1)
+    next_off = min(max(0, total - 1), offset + 1)
+
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="◀︎", callback_data=f"joy:arch_nav:{year}:{month}:{prev_off}"),
+            InlineKeyboardButton(text=f"{offset+1}/{max(total,1)}", callback_data="noop"),
+            InlineKeyboardButton(text="▶︎", callback_data=f"joy:arch_nav:{year}:{month}:{next_off}"),
+        ],
+        [
+            InlineKeyboardButton(
+                text="✏️ Редактировать",
+                callback_data=f"joy:arch_edit:{entry_id}:{year}:{month}:{offset}"
+            ),
+            InlineKeyboardButton(
+                text="🗑 Удалить",
+                callback_data=f"joy:arch_del_confirm:{entry_id}:{year}:{month}:{offset}"
+            ),
+        ],
+        [
+            InlineKeyboardButton(text="📋 К списку", callback_data=f"joy:arch_list_show:{year}:{month}"),
+            InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open"),
+        ],
+    ])
+
+
+def archive_list_view_kb(year: int, month: int, total: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"✏️ Редактировать ({total})", callback_data=f"joy:arch_edit_mode:{year}:{month}:0")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"joy:archive:year:{year}")],
+    ])
+
+
+def archive_delete_confirm_kb(entry_id: int, year: int, month: int, offset: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="✅ Да, удалить",
+                callback_data=f"joy:arch_del:{entry_id}:{year}:{month}:{offset}"
+            ),
+            InlineKeyboardButton(
+                text="❌ Отмена",
+                callback_data=f"joy:arch_nav:{year}:{month}:{offset}"
+            ),
+        ],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"joy:arch_list_show:{year}:{month}")],
     ])
