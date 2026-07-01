@@ -1,6 +1,6 @@
 import os, sys, time, signal, subprocess
 from datetime import datetime, date, timedelta
-from urllib import request, parse, error as urlerror
+import requests
 
 WATCHER_PID_FILE = "watcher_joybot.pid"
 BOT_PID_FILE = "joybot.pid"
@@ -19,6 +19,23 @@ CRASH_TAIL_LINES = 60
 
 ENV_PATH = ".env"
 
+UNHEALTHY_PATTERNS = (
+    "CERTIFICATE_VERIFY_FAILED",
+    "Failed to fetch updates",
+    "TelegramNetworkError",
+    "TelegramConflictError",
+    "Cannot reach Telegram",
+)
+
+UNHEALTHY_ALERT_COOLDOWN_MINUTES = 30
+
+MAX_LOG_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 3
+
+ROTATED_LOG_FILES = (
+    WATCHER_LOG_FILE,
+    BOT_PROC_LOG_FILE,
+)
 
 def load_env():
     if not os.path.exists(ENV_PATH):
@@ -33,6 +50,7 @@ def load_env():
 
 
 def log(msg: str):
+    rotate_log_file(WATCHER_LOG_FILE)
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     os.makedirs(LOG_DIR, exist_ok=True)
     line = f"{ts} [WATCHER] {msg}\n"
@@ -46,20 +64,38 @@ def log(msg: str):
     except Exception:
         pass
 
-
 def send_tg(text: str):
     token = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or os.getenv("TG_BOT_TOKEN")
     chat_id = os.getenv("ADMIN_CHAT_ID") or os.getenv("OWNER_CHAT_ID") or os.getenv("TG_ADMIN_CHAT_ID")
+    proxy_url = os.getenv("TG_PROXY_URL") or "socks5h://127.0.0.1:1080"
+
     if not token or not chat_id:
         log("TG не настроен: нужны BOT_TOKEN и ADMIN_CHAT_ID")
         return
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    data = parse.urlencode({"chat_id": chat_id, "text": text, "disable_notification": False}).encode("utf-8")
-    try:
-        request.urlopen(request.Request(url, data=data, method="POST"), timeout=10).read()
-    except urlerror.URLError as e:
-        log(f"TG send error: {e}")
 
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "disable_notification": False,
+    }
+    proxies = {
+        "http": proxy_url,
+        "https": proxy_url,
+    }
+
+    try:
+        resp = requests.post(url, data=payload, proxies=proxies, timeout=15)
+        resp.raise_for_status()
+
+        data = resp.json()
+        if not data.get("ok"):
+            log(f"TG API error: {data}")
+    except requests.RequestException as e:
+        err = str(e)
+        if token:
+            err = err.replace(token, "<TOKEN>")
+        log(f"TG send error via proxy: {err}")
 
 def is_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
@@ -83,13 +119,31 @@ def is_alive(pid: int | None) -> bool:
     except OSError:
         return False
 
+def ensure_project_venv():
+    expected = os.path.normcase(os.path.abspath(os.path.join(os.getcwd(), ".venv", "Scripts", "python.exe")))
+    actual = os.path.normcase(os.path.abspath(sys.executable))
+
+    if actual != expected:
+        log(f"wrong python executable: {sys.executable}; expected {expected}; exiting")
+        raise SystemExit(2)
+
+
+def ensure_single_watcher():
+    current = os.getpid()
+    old = read_pid(WATCHER_PID_FILE)
+
+    if old and old != current and is_alive(old):
+        log(f"another watcher already running pid={old}; exiting")
+        raise SystemExit(0)
+
+    write_pid(WATCHER_PID_FILE, current)
+
 
 def read_pid(p):
     try:
         return int(open(p, "r", encoding="utf-8").read().strip())
     except Exception:
         return None
-
 
 def write_pid(p, pid: int):
     try:
@@ -104,6 +158,41 @@ def rm(p):
     except Exception:
         pass
 
+def rotate_log_file(path: str, max_bytes: int = MAX_LOG_BYTES, backups: int = LOG_BACKUPS):
+    try:
+        if not os.path.exists(path):
+            return
+
+        if os.path.getsize(path) < max_bytes:
+            return
+
+        for i in range(backups - 1, 0, -1):
+            src = f"{path}.{i}"
+            dst = f"{path}.{i + 1}"
+            if os.path.exists(dst):
+                os.remove(dst)
+            if os.path.exists(src):
+                os.rename(src, dst)
+
+        first = f"{path}.1"
+        if os.path.exists(first):
+            os.remove(first)
+
+        os.rename(path, first)
+
+        # создаём пустой файл на месте старого
+        open(path, "w", encoding="utf-8").close()
+    except Exception as e:
+        try:
+            print(f"log rotate failed for {path}: {e}")
+        except Exception:
+            pass
+
+
+def rotate_logs():
+    os.makedirs(LOG_DIR, exist_ok=True)
+    for path in ROTATED_LOG_FILES:
+        rotate_log_file(path)
 
 def tail(path: str, n: int) -> str:
     if not os.path.exists(path):
@@ -115,6 +204,63 @@ def tail(path: str, n: int) -> str:
     except Exception as e:
         return f"(не удалось прочитать лог: {e})"
 
+def file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def read_since(path: str, pos: int) -> tuple[str, int]:
+    try:
+        if not os.path.exists(path):
+            return "", pos
+
+        size = os.path.getsize(path)
+        if size < pos:
+            pos = 0
+
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            f.seek(pos)
+            data = f.read()
+            return data, f.tell()
+    except Exception:
+        return "", pos
+
+
+def summarize_error_text(text: str) -> str | None:
+    if not text:
+        return None
+
+    patterns = (
+        ("CERTIFICATE_VERIFY_FAILED", "ошибка SSL-сертификата"),
+        ("self-signed certificate", "самоподписанный SSL-сертификат в цепочке"),
+        ("Invalid scheme component: socks5h", "библиотека не понимает socks5h://"),
+        ("TelegramConflictError", "запущен другой экземпляр бота"),
+        ("TelegramNetworkError", "сетевая ошибка Telegram API"),
+        ("Failed to fetch updates", "polling не может получить updates"),
+        ("Cannot reach Telegram", "бот не смог подключиться к Telegram API"),
+        ("ModuleNotFoundError", "не хватает Python-зависимости"),
+        ("Traceback", "исключение в Python"),
+    )
+
+    for needle, reason in patterns:
+        if needle in text:
+            return reason
+
+    return None
+
+def bot_log_unhealthy() -> str | None:
+    tlog = tail(BOT_PROC_LOG_FILE, 100)
+    if any(p in tlog for p in UNHEALTHY_PATTERNS):
+        return tlog
+    return None
+
+def bot_log_unhealthy() -> str | None:
+    tlog = tail(BOT_PROC_LOG_FILE, 80)
+    if any(p in tlog for p in UNHEALTHY_PATTERNS):
+        return tlog
+    return None
 
 def stop_pid(pid: int):
     try:
@@ -134,6 +280,7 @@ def stop_bot():
 
 def start_bot():
     os.makedirs(LOG_DIR, exist_ok=True)
+    rotate_log_file(BOT_PROC_LOG_FILE)
     bot_log = open(BOT_PROC_LOG_FILE, "a", encoding="utf-8", buffering=1)
 
     # ВАЖНО: запуск как "python -m app.main_bot"
@@ -180,63 +327,101 @@ def stop_all():
         stop_pid(w)
         time.sleep(1)
     rm(WATCHER_PID_FILE)
-    send_tg("⏹ PhotoDupe watcher/бот остановлены (stop)")
-
+    send_tg("⏹ JoyOfThisDay watcher/бот остановлены (stop)")
 
 def loop():
     load_env()
-    send_tg("▶️ PhotoDupe watcher запущен")
-    crash_times = []
+    ensure_project_venv()
+    ensure_single_watcher()
+    send_tg("▶️ JoyOfThisDay watcher запущен")
+
     crash_today = 0
     last_ok: date | None = None
-    blocked = False
+
     proc = None
+    bot_pid = None
+    bot_failed = False
+    health_alert_sent = False
+
+    old_pid = read_pid(BOT_PID_FILE)
+
+    if old_pid and is_alive(old_pid):
+        bot_pid = old_pid
+        log(f"bot already running pid={bot_pid}; keep it")
+        send_tg("✅ JoyOfThisDay бот уже запущен")
+    else:
+        rm(BOT_PID_FILE)
+        proc = start_bot()
+        bot_pid = proc.pid
+        send_tg("▶️ JoyOfThisDay бот запущен")
+
+    bot_log_pos = file_size(BOT_PROC_LOG_FILE)
 
     while True:
         now = datetime.now()
+        rotate_logs()
 
-        if proc is None and not blocked:
-            stop_bot()
-            proc = start_bot()
-            send_tg("▶️ PhotoDupe бот запущен")
+        new_log, bot_log_pos = read_since(BOT_PROC_LOG_FILE, bot_log_pos)
 
-        if proc is not None:
-            rc = proc.poll()
-            if rc is not None:
+        if not bot_failed:
+            rc = None
+            exited = False
+
+            if proc is not None:
+                rc = proc.poll()
+                exited = rc is not None
+            elif bot_pid:
+                exited = not is_alive(bot_pid)
+
+            if exited:
                 crash_today += 1
-                crash_times.append(now)
-                ws = now - timedelta(minutes=RESTART_WINDOW_MINUTES)
-                crash_times = [t for t in crash_times if t >= ws]
+                full_tail = tail(BOT_PROC_LOG_FILE, CRASH_TAIL_LINES)
+                reason = summarize_error_text(new_log) or summarize_error_text(full_tail) or "процесс завершился"
 
-                tlog = tail(BOT_PROC_LOG_FILE, CRASH_TAIL_LINES)
-                if len(crash_times) > MAX_CRASHES_IN_WINDOW:
-                    blocked = True
-                    send_tg(("⚠️ PhotoDupe часто падает — авто-рестарт выключен.\n"
-                             f"{len(crash_times)} раз за {RESTART_WINDOW_MINUTES} мин.\n\n"
-                             f"Лог:\n{tlog}")[:3800])
-                    proc = None
-                else:
-                    send_tg((f"❌ PhotoDupe упал (код {rc}) — перезапуск.\n"
-                             f"Крашов сегодня: {crash_today}\n\n"
-                             f"Лог:\n{tlog}")[:3800])
-                    stop_bot()
-                    proc = start_bot()
+                log(f"bot stopped rc={rc}; reason={reason}; no restart by policy")
+                rm(BOT_PID_FILE)
+
+                code_text = str(rc) if rc is not None else "неизвестно"
+                send_tg(
+                    "❌ JoyOfThisDay бот остановился.\n"
+                    f"Код: {code_text}\n"
+                    f"Причина: {reason}\n"
+                    "Авто-рестарт не выполняю.\n"
+                    "Подробности: logs/joybot.proc.log"
+                )
+
+                proc = None
+                bot_pid = None
+                bot_failed = True
+
+            else:
+                reason = summarize_error_text(new_log)
+                if reason and not health_alert_sent:
+                    send_tg(
+                        "⚠️ JoyOfThisDay: процесс бота жив, но в логе появилась ошибка.\n"
+                        f"Причина: {reason}\n"
+                        "Авто-рестарт не выполняю.\n"
+                        "Подробности: logs/joybot.proc.log"
+                    )
+                    health_alert_sent = True
 
         if now.hour >= DAILY_OK_HOUR and (last_ok is None or last_ok != now.date()):
-            msg = "⚠️ PhotoDupe: авто-рестарт выключен (частые падения)." if blocked else (
-                "✅ PhotoDupe: бот жив, падений за сегодня не было."
-                if crash_today == 0 else f"⚠️ PhotoDupe: бот жив, но падал {crash_today} раз(а)."
-            )
+            if bot_failed:
+                msg = f"❌ JoyOfThisDay: бот остановлен. Авто-рестарт выключен. Падений сегодня: {crash_today}."
+            elif bot_pid and is_alive(bot_pid):
+                msg = "✅ JoyOfThisDay: бот запущен."
+            else:
+                msg = "⚠️ JoyOfThisDay: бот не запущен."
+
             send_tg(msg)
             last_ok = now.date()
             crash_today = 0
 
         time.sleep(CHECK_INTERVAL)
 
-
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("python watcher_photodupe.py start|stop|status|run")
+        print("python watcher_JoyOfThisDay.py start|stop|status|run")
         raise SystemExit(0)
     c = sys.argv[1].lower()
     if c == "start":

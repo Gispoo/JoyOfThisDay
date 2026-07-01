@@ -5,3 +5,7 @@ __pycache__/
 data/
 *.db
 *.pid
+logs/
+*.exe
+vpn/LICENSE
+vpn/config.json
