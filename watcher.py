@@ -67,25 +67,28 @@ def log(msg: str):
 def send_tg(text: str):
     token = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or os.getenv("TG_BOT_TOKEN")
     chat_id = os.getenv("ADMIN_CHAT_ID") or os.getenv("OWNER_CHAT_ID") or os.getenv("TG_ADMIN_CHAT_ID")
-    proxy_url = os.getenv("TG_PROXY_URL") or "socks5h://127.0.0.1:1080"
+    cf_proxy_url = os.getenv("CF_PROXY_URL")
 
     if not token or not chat_id:
         log("TG не настроен: нужны BOT_TOKEN и ADMIN_CHAT_ID")
         return
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    # Если задан Cloudflare прокси, делаем запрос через него, убирая лишние слэши на конце
+    if cf_proxy_url:
+        base_url = cf_proxy_url.strip().rstrip('/')
+        url = f"{base_url}/bot{token}/sendMessage"
+    else:
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+
     payload = {
         "chat_id": chat_id,
         "text": text,
         "disable_notification": False,
     }
-    proxies = {
-        "http": proxy_url,
-        "https": proxy_url,
-    }
 
     try:
-        resp = requests.post(url, data=payload, proxies=proxies, timeout=15)
+        # Прокси в параметрах больше не нужны, запрос идет по обычному HTTPS напрямую к Cloudflare
+        resp = requests.post(url, data=payload, timeout=15)
         resp.raise_for_status()
 
         data = resp.json()
@@ -95,7 +98,7 @@ def send_tg(text: str):
         err = str(e)
         if token:
             err = err.replace(token, "<TOKEN>")
-        log(f"TG send error via proxy: {err}")
+        log(f"TG send error via Cloudflare Worker: {err}")
 
 def is_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
@@ -235,7 +238,6 @@ def summarize_error_text(text: str) -> str | None:
     patterns = (
         ("CERTIFICATE_VERIFY_FAILED", "ошибка SSL-сертификата"),
         ("self-signed certificate", "самоподписанный SSL-сертификат в цепочке"),
-        ("Invalid scheme component: socks5h", "библиотека не понимает socks5h://"),
         ("TelegramConflictError", "запущен другой экземпляр бота"),
         ("TelegramNetworkError", "сетевая ошибка Telegram API"),
         ("Failed to fetch updates", "polling не может получить updates"),
@@ -248,12 +250,6 @@ def summarize_error_text(text: str) -> str | None:
         if needle in text:
             return reason
 
-    return None
-
-def bot_log_unhealthy() -> str | None:
-    tlog = tail(BOT_PROC_LOG_FILE, 100)
-    if any(p in tlog for p in UNHEALTHY_PATTERNS):
-        return tlog
     return None
 
 def bot_log_unhealthy() -> str | None:
@@ -283,7 +279,6 @@ def start_bot():
     rotate_log_file(BOT_PROC_LOG_FILE)
     bot_log = open(BOT_PROC_LOG_FILE, "a", encoding="utf-8", buffering=1)
 
-    # ВАЖНО: запуск как "python -m app.main_bot"
     cmd = [sys.executable, "-u", os.path.join(os.getcwd(), "main.py")]
 
     kwargs = dict(stdout=bot_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

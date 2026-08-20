@@ -2,7 +2,6 @@ from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import BaseFilter
-from aiogram.types import Message
 
 from app.services.settings_service import SettingsService
 from app.services.joy_service import JoyService
@@ -26,29 +25,6 @@ from app.bot.keyboards import (
     BTN_TOGGLE_ON, BTN_TOGGLE_OFF,
     BTN_TIME_PREFIX,
 )
-
-class PendingJoyAnswerFilter(BaseFilter):
-    def __init__(self, prompt_service: PromptService):
-        self._prompt_service = prompt_service
-
-    async def __call__(self, message: Message) -> bool:
-        if not message.text:
-            return False
-
-        uid = message.from_user.id
-        if not await self._prompt_service.is_pending(uid):
-            return False
-
-        text = message.text.strip()
-
-        # Не считаем ответом на pending нажатия кнопок меню
-        if text in {BTN_WRITE, BTN_LIST, BTN_RANDOM, BTN_TOGGLE_ON, BTN_TOGGLE_OFF}:
-            return False
-        if text.startswith(BTN_TIME_PREFIX):
-            return False
-
-        return True
-
 
 def _escape_html(s: str) -> str:
     return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
@@ -81,33 +57,14 @@ async def _render_list(call: CallbackQuery, title: str, entries) -> None:
 def build_joy_router(settings_service: SettingsService, joy_service: JoyService, prompt_service: PromptService) -> Router:
     r = Router()
 
-    @r.message(PendingJoyAnswerFilter(prompt_service))
-    async def capture_pending_answer(message: Message):
-        uid = message.from_user.id
-        text = message.text.strip()
-
-        await joy_service.add(uid, text)
-        await prompt_service.clear(uid)
-
-        s = await settings_service.ensure(uid)
-        await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
-
-    # --- Reply menu: "Записать радость"
-    @r.message(F.text == BTN_WRITE)
-    async def write_from_menu(message: Message):
-        await message.answer("Что сегодня порадовало? 🙂")
-        await prompt_service.mark_pending(message.from_user.id)
-
-
     @r.message(JoyStates.waiting_joy_text, F.text)
     async def joy_text(message: Message, state: FSMContext):
         text = message.text.strip()
+        uid = message.from_user.id
 
         # Если в режиме ввода радости нажали кнопку меню — НЕ записываем, а выполняем действие
         if text in {BTN_LIST, BTN_RANDOM, BTN_WRITE, BTN_TOGGLE_ON, BTN_TOGGLE_OFF} or text.startswith(BTN_TIME_PREFIX):
             await state.clear()
-
-            uid = message.from_user.id
 
             if text == BTN_LIST:
                 await message.answer("📋 Какие записи показать?", reply_markup=list_menu_kb())
@@ -141,14 +98,23 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
         # Обычный текст — записываем как радость
         try:
-            await joy_service.add(message.from_user.id, text)
+            await joy_service.add(uid, text)
+            # Чистим также и в prompt_service на случай, если запись пришла по шедуллеру
+            await prompt_service.clear(uid)
         except ValueError:
             await message.answer("Пусто 😅 Напиши текстом.")
             return
 
         await state.clear()
-        s = await settings_service.ensure(message.from_user.id)
+        s = await settings_service.ensure(uid)
         await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
+
+    # --- Reply menu: "Записать радость"
+    @r.message(F.text == BTN_WRITE)
+    async def write_from_menu(message: Message, state: FSMContext):
+        await message.answer("Что сегодня порадовало? 🙂")
+        await state.set_state(JoyStates.waiting_joy_text)
+        await prompt_service.mark_pending(message.from_user.id)
 
     # --- Reply menu: "Записи"
     @r.message(F.text == BTN_LIST)
@@ -161,10 +127,26 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         await call.message.edit_text("📋 Какие записи показать?", reply_markup=list_menu_kb())
         await call.answer()
 
-    @r.callback_query(F.data == "joy:list_menu")
-    async def list_menu_open(call: CallbackQuery):
-        await call.message.edit_text("📋 Какие записи показать?", reply_markup=list_menu_kb())
-        await call.answer()
+    # Резервный хэндлер для старой логики prompt_service (без зависания всего бота)
+    @r.message(F.text)
+    async def handle_rest_text(message: Message, state: FSMContext):
+        uid = message.from_user.id
+        text = message.text.strip()
+        
+        if text in {BTN_WRITE, BTN_LIST, BTN_RANDOM, BTN_TOGGLE_ON, BTN_TOGGLE_OFF} or text.startswith(BTN_TIME_PREFIX):
+            return
+
+        # Проверяем бд на pending только если это не кнопка меню
+        if await prompt_service.is_pending(uid):
+            await joy_service.add(uid, text)
+            await prompt_service.clear(uid)
+            s = await settings_service.ensure(uid)
+            await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
+        else:
+            # Если это просто текст вне контекста — отправляем в главное меню
+            s = await settings_service.ensure(uid)
+            await message.answer("Используй меню для управления записями 🙂", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
+
 
     @r.callback_query(F.data == "joy:archive:years")
     async def archive_years(call: CallbackQuery):
@@ -207,7 +189,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:arch_edit_mode:"))
     async def archive_edit_mode(call: CallbackQuery):
-        # joy:arch_edit_mode:<year>:<month>:<offset>
         _, _, year_str, month_str, off_str = call.data.split(":")
         year = int(year_str)
         month = int(month_str)
@@ -218,7 +199,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:arch_nav:"))
     async def archive_nav(call: CallbackQuery):
-        # joy:arch_nav:<year>:<month>:<offset>
         _, _, year_str, month_str, off_str = call.data.split(":")
         year = int(year_str)
         month = int(month_str)
@@ -229,7 +209,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:arch_list_show:"))
     async def archive_list_show(call: CallbackQuery):
-        # joy:arch_list_show:<year>:<month>
         _, _, year_str, month_str = call.data.split(":")
         year = int(year_str)
         month = int(month_str)
@@ -239,7 +218,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:arch_del_confirm:"))
     async def archive_del_confirm(call: CallbackQuery):
-        # joy:arch_del_confirm:<id>:<year>:<month>:<offset>
         _, _, entry_id, year_str, month_str, off_str = call.data.split(":")
         await call.message.edit_text(
             "🗑 Точно удалить эту запись?",
@@ -254,7 +232,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:arch_del:"))
     async def archive_del(call: CallbackQuery):
-        # joy:arch_del:<id>:<year>:<month>:<offset>
         _, _, entry_id, year_str, month_str, off_str = call.data.split(":")
         entry_id_i = int(entry_id)
         year = int(year_str)
@@ -275,7 +252,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:arch_edit:"))
     async def archive_edit_start(call: CallbackQuery, state: FSMContext):
-        # joy:arch_edit:<id>:<year>:<month>:<offset>
         _, _, entry_id, year_str, month_str, off_str = call.data.split(":")
 
         await state.set_state(JoyStates.waiting_edit_text)
@@ -292,31 +268,26 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:list:"))
     async def list_filtered(call: CallbackQuery):
-        period = call.data.split(":")[-1]  # all/year/month/week
+        period = call.data.split(":")[-1]
         await _show_list(call, period=period, joy_service=joy_service)
         await call.answer()
 
     @r.callback_query(F.data.startswith("joy:list_show:"))
     async def list_show(call: CallbackQuery):
-        # joy:list_show:<period>
         period = call.data.split(":", 2)[2]
         await _show_list(call, period=period, joy_service=joy_service)
         await call.answer()
 
     @r.callback_query(F.data.startswith("joy:edit_mode:"))
     async def edit_mode(call: CallbackQuery):
-        # joy:edit_mode:<period>:<offset>
         _, _, period, off_str = call.data.split(":", 3)
         offset = int(off_str)
 
-        # в edit-mode показываем одну запись с навигацией
         await _show_entry(call, period=period, offset=offset, joy_service=joy_service)
         await call.answer()
 
-
     @r.callback_query(F.data.startswith("joy:nav:"))
     async def nav(call: CallbackQuery):
-        # формат: joy:nav:<period>:<offset>
         _, _, period, off_str = call.data.split(":", 3)
         offset = int(off_str)
         await _show_entry(call, period=period, offset=offset, joy_service=joy_service)
@@ -328,7 +299,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:del_confirm:"))
     async def del_confirm(call: CallbackQuery):
-        # joy:del_confirm:<id>:<period>:<offset>
         _, _, entry_id, period, off = call.data.split(":", 4)
         await call.message.edit_text(
             "🗑 Точно удалить эту запись?",
@@ -336,17 +306,14 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         )
         await call.answer()
 
-
     @r.callback_query(F.data.startswith("joy:del:"))
     async def del_do(call: CallbackQuery):
-        # joy:del:<id>:<period>:<offset>
         _, _, entry_id, period, off = call.data.split(":", 4)
         entry_id_i = int(entry_id)
         offset_i = int(off)
 
         await joy_service.delete(call.from_user.id, entry_id_i)
 
-        # после удаления показываем запись на том же offset, но если стало меньше — сдвигаемся назад
         since = _since_for_period(period)
         total, _ = await joy_service.page(call.from_user.id, since=since, limit=1, offset=0)
         if total == 0:
@@ -360,7 +327,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
     @r.callback_query(F.data.startswith("joy:edit:"))
     async def edit_start(call: CallbackQuery, state: FSMContext):
-        # joy:edit:<id>:<period>:<offset>
         _, _, entry_id, period, off = call.data.split(":", 4)
 
         await state.set_state(JoyStates.waiting_edit_text)
@@ -369,14 +335,13 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         await call.message.answer("✏️ Пришли новый текст для этой радости одним сообщением.")
         await call.answer()
 
-
     @r.message(JoyStates.waiting_edit_text, F.text)
     async def edit_finish(message: Message, state: FSMContext):
         data = await state.get_data()
         is_archive_edit = data.get("is_archive_edit", False)
         entry_id = int(data["entry_id"])
-        period = data["period"]
-        offset = int(data["offset"])
+        period = data.get("period", "all")
+        offset = int(data.get("offset", 0))
 
         try:
             await joy_service.update(message.from_user.id, entry_id, message.text)
@@ -386,7 +351,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
 
         await state.clear()
 
-        # После редактирования — показываем меню снизу (reply), а запись обновим отдельным сообщением
         s = await settings_service.ensure(message.from_user.id)
         await message.answer("✅ Обновил!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
 
@@ -407,11 +371,7 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
                 reply_markup=archive_entry_view_kb(year, month, offset, total, entry.id),
             )
             return
-        # И сразу покажем обновлённую запись (новым сообщением — редактировать нечего, мы из другого контекста)
-        # Если хочешь строго редактировать то же сообщение — можно хранить message_id, но это усложнение.
-        # Здесь — простая и надёжная схема.
-        # Покажем текущий экран по period/offset:
-        # (Отправим как новое сообщение с inline-кнопками)
+
         since = _since_for_period(period)
         total, items = await joy_service.page(message.from_user.id, since=since, limit=1, offset=offset)
         if total == 0 or not items:
@@ -422,7 +382,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             f"<b>{_title_for_period(period)}</b>\n\n{_format_entry(entry.created_at, entry.text)}",
             reply_markup=entry_view_kb(period, offset, total, entry.id),
         )
-
 
     # --- Reply menu: "Случайная"
     @r.message(F.text == BTN_RANDOM)
@@ -472,23 +431,13 @@ def _fmt_date(d: date) -> str:
 
 def _fmt_date_human(dt: datetime) -> str:
     months = {
-        1: "января",
-        2: "февраля",
-        3: "марта",
-        4: "апреля",
-        5: "мая",
-        6: "июня",
-        7: "июля",
-        8: "августа",
-        9: "сентября",
-        10: "октября",
-        11: "ноября",
-        12: "декабря",
+        1: "января", 2: "февраля", 3: "марта", 4: "апреля",
+        5: "мая", 6: "июня", 7: "июля", 8: "августа",
+        9: "сентября", 10: "октября", 11: "ноября", 12: "декабря",
     }
     return f"{dt.strftime('%d')} {months[dt.month]} {dt.year}"
 
 def _month_title(dt: datetime) -> str:
-    # Можно по-русски попроще без локали:
     months = [
         "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
         "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
@@ -523,20 +472,8 @@ def _period_header(period: str) -> str:
         return f"{_fmt_date(start)}–{_fmt_date(today)}"
     return ""
 
-def _start_of_current_week(today: date) -> date:
-    # Monday = 0
-    return today - timedelta(days=today.weekday())
-
 def _weekday_short(dt: datetime) -> str:
-    names = {
-        0: "пн",
-        1: "вт",
-        2: "ср",
-        3: "чт",
-        4: "пт",
-        5: "сб",
-        6: "вс",
-    }
+    names = {0: "пн", 1: "вт", 2: "ср", 3: "чт", 4: "пт", 5: "сб", 6: "вс"}
     return names[dt.weekday()]
 
 def _title_for_period(period: str) -> str:
@@ -564,7 +501,6 @@ async def _show_entry(call: CallbackQuery, period: str, offset: int, joy_service
 async def _show_list(call: CallbackQuery, period: str, joy_service: JoyService):
     since = _since_for_period(period)
 
-    # Для all лучше подтянуть побольше, но не бесконечно (Telegram лимит текста).
     limit = 60 if period == "all" else 40
     total, items = await joy_service.page(call.from_user.id, since=since, limit=limit, offset=0)
 
@@ -577,9 +513,7 @@ async def _show_list(call: CallbackQuery, period: str, joy_service: JoyService):
     lines: list[str] = []
 
     if period == "month":
-        # от старых к новым
         month_items = sorted(items, key=lambda e: e.created_at)
-
         if month_items:
             lines.append(f"<b>Записи за {_month_title_genitive(month_items[0].created_at)}</b>\n")
         else:
@@ -591,9 +525,7 @@ async def _show_list(call: CallbackQuery, period: str, joy_service: JoyService):
 
     elif period == "week":
         week_items = sorted(items, key=lambda e: e.created_at)
-
         lines.append("<b>Записи за текущую неделю</b>\n")
-
         for e in week_items:
             weekday = _weekday_short(e.created_at)
             lines.append(f"<b>{weekday}</b> — {_escape_html(e.text)}")
@@ -605,15 +537,11 @@ async def _show_list(call: CallbackQuery, period: str, joy_service: JoyService):
         for e in year_items:
             lines.append(f"• {_escape_html(e.text)}")
     else:
-        # all: группируем по месяцам
         lines.append(f"<b>{title}</b>\n")
-
         by_month: dict[str, list[str]] = defaultdict(list)
         for e in items:
             by_month[_month_title(e.created_at)].append(f"• {_escape_html(e.text)}")
 
-        # items уже в порядке created_at desc (если repo так делает),
-        # но defaultdict не сортирует. Сохраним порядок через проход по items:
         seen = set()
         month_order = []
         for e in items:
@@ -625,7 +553,7 @@ async def _show_list(call: CallbackQuery, period: str, joy_service: JoyService):
         for m in month_order:
             lines.append(f"<b>{m}</b>")
             lines.extend(by_month[m])
-            lines.append("")  # пустая строка между блоками
+            lines.append("")
 
     if total > len(items):
         lines.append(f"…и ещё <b>{total - len(items)}</b> записей")
@@ -658,8 +586,4 @@ async def _show_archive_entry(call: CallbackQuery, year: int, month: int, offset
     entry = items[0]
     day = entry.created_at.strftime("%d")
     text = f"<b>Записи за {_month_name_full(month)} {year}</b>\n\n<b>{day}</b> — {_escape_html(entry.text)}"
-    await call.message.edit_text(
-        text,
-        reply_markup=archive_entry_view_kb(year, month, offset, total, entry.id),
-    )
-
+    await call.message.edit_text(text, reply_markup=archive_entry_view_kb(year, month, offset, total, entry.id))

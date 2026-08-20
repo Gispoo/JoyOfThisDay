@@ -1,16 +1,15 @@
-import asyncio, logging, sys, os, ssl, certifi
-
-from urllib.parse import urlparse, unquote
-
-from aiohttp import TCPConnector
-from aiohttp_socks import ProxyConnector
-from python_socks import ProxyType
+import asyncio
+import logging
+import sys
+import os
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramNetworkError, TelegramConflictError
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+from aiohttp import web
 
 from app.config.settings import Settings
 from app.db.engine import create_engine_and_sessionmaker, init_db
@@ -23,49 +22,8 @@ from app.services.prompt_service import PromptService
 from app.scheduler.scheduler_service import SchedulerService
 from app.bot.routers import build_root_router
 
-
 log = logging.getLogger("joybot")
-
 ENV_PATH = ".env"
-
-def build_ssl_context() -> ssl.SSLContext:
-    # Нормальная проверка SSL через актуальный CA bundle certifi.
-    # Это НЕ отключает проверку сертификатов.
-    return ssl.create_default_context(cafile=certifi.where())
-
-
-def build_aiogram_session(proxy_url: str | None) -> AiohttpSession:
-    ssl_context = build_ssl_context()
-
-    if not proxy_url:
-        session = AiohttpSession()
-        session._connector_type = TCPConnector
-        session._connector_init = {"ssl": ssl_context}
-        return session
-
-    proxy_url = proxy_url.strip()
-
-    if proxy_url.startswith("socks5h://") or proxy_url.startswith("socks5://"):
-        rdns = proxy_url.startswith("socks5h://")
-        parsed = urlparse(proxy_url.replace("socks5h://", "socks5://", 1))
-
-        if not parsed.hostname or not parsed.port:
-            raise ValueError(f"Bad TG_PROXY_URL: {proxy_url}")
-
-        session = AiohttpSession()
-        session._connector_type = ProxyConnector
-        session._connector_init = {
-            "proxy_type": ProxyType.SOCKS5,
-            "host": parsed.hostname,
-            "port": parsed.port,
-            "username": unquote(parsed.username) if parsed.username else None,
-            "password": unquote(parsed.password) if parsed.password else None,
-            "rdns": rdns,
-            "ssl": ssl_context,
-        }
-        return session
-
-    return AiohttpSession(proxy=proxy_url)
 
 def load_env() -> None:
     if not os.path.exists(ENV_PATH):
@@ -86,44 +44,31 @@ def setup_logging() -> None:
     logging.getLogger("aiogram").setLevel(logging.INFO)
     logging.getLogger("apscheduler").setLevel(logging.INFO)
 
-def ensure_project_venv() -> None:
-    expected = os.path.normcase(
-        os.path.abspath(os.path.join(os.getcwd(), ".venv", "Scripts", "python.exe"))
-    )
-    actual = os.path.normcase(os.path.abspath(sys.executable))
-
-    if actual != expected:
-        print(f"Wrong python executable: {sys.executable}; expected {expected}", file=sys.stderr)
-        raise SystemExit(2)
-
 async def main() -> None:
     setup_logging()
     load_env()
 
     settings = Settings()
-    log.info("Starting JoyBot...")
+    log.info("Starting JoyBot in Webhook mode...")
 
     engine, session_factory = create_engine_and_sessionmaker(settings.database_url)
     await init_db(engine)
 
-    proxy_url = os.getenv("TG_PROXY_URL") or "socks5h://127.0.0.1:1080"
-    log.info("Telegram proxy: %s", proxy_url)
-
-    session = build_aiogram_session(proxy_url)
+    # ЖЕСТКО ПРОПИСЫВАЕМ ТВОЙ ВОРКЕР (БЕЗ КОММЕНТАРИЕВ И ЛИШНИХ СИМВОЛОВ)
+    worker_url = "https://broad-flower-22fb.ogilko-019283.workers.dev"
+    
+    log.info("Using Cloudflare Worker for outbound requests: %s", worker_url)
+    custom_server = TelegramAPIServer(
+        base=f"{worker_url}/bot{{token}}/{{method}}",
+        file=f"{worker_url}/file/bot{{token}}/{{method}}"
+    )
+    session = AiohttpSession(api=custom_server)
 
     bot = Bot(
         token=settings.bot_token,
         session=session,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-
-    try:
-        me = await bot.get_me()
-        log.info("Telegram OK via proxy. Bot username: @%s (id=%s)", me.username, me.id)
-    except Exception:
-        log.exception("Cannot reach Telegram via proxy (get_me failed).")
-        await bot.session.close()
-        raise
 
     dp = Dispatcher()
 
@@ -142,27 +87,41 @@ async def main() -> None:
 
     root_router = build_root_router(settings_service, joy_service, scheduler_service, prompt_service)
     dp.include_router(root_router)
-    log.info("Routers registered. Starting polling...")
+
+    # Конфигурируем веб-сервер бота на локальном порту 8080
+    app = web.Application()
+    webhook_path = f"/webhook/bot{settings.bot_token}"
+    full_webhook_url = f"{worker_url}{webhook_path}"
+
+    from aiogram.webhook.aiohttp_server import SimpleRequestHandler
+
+    # Возвращаем SimpleRequestHandler, но включаем фоновый режим обработки
+    handler = SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        handle_in_background=True  # Вот это спасет от таймаутов!
+    )
+    handler.register(app, path=webhook_path)
+    setup_application(app, dp, bot=bot)
+
+    # Устанавливаем вебхук через наш Cloudflare-прокси
+    await bot.set_webhook(url=full_webhook_url, drop_pending_updates=True)
+    log.info("Webhook set to: %s", full_webhook_url)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 8080)
+    
+    log.info("Webhook server running locally on http://127.0.0.1:8080")
+    await site.start()
 
     try:
-        await dp.start_polling(bot)
-    except TelegramConflictError:
-        log.exception("TelegramConflictError: another bot instance is running.")
-        raise
-    except TelegramNetworkError:
-        log.exception("TelegramNetworkError. Exiting, watcher will not auto-restart.")
-        raise
-    except Exception:
-        log.exception("Unexpected error in polling. Exiting, watcher will not auto-restart.")
-        raise
+        await asyncio.Event().wait()
     finally:
+        await runner.cleanup()
         await bot.session.close()
 
-
 if __name__ == "__main__":
-    ensure_project_venv()
-
     if sys.platform.startswith("win"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
     asyncio.run(main())
