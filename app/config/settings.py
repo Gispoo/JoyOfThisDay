@@ -13,3 +13,7 @@ class Settings(BaseSettings):
     default_tz: str = "Europe/Novosibirsk"
     default_ask_time: str = "22:00"
 
+    # Cloudflare Worker, проксирующий запросы к api.telegram.org.
+    # Нужен, чтобы бот работал из России, где Telegram API заблокирован напрямую.
+    cf_worker_url: str = "https://broad-flower-22fb.ogilko-019283.workers.dev"
+

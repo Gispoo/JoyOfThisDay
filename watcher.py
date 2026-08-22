@@ -64,21 +64,23 @@ def log(msg: str):
     except Exception:
         pass
 
+# Тот же Cloudflare Worker, что и в main.py/app/config/settings.py — нужен, чтобы
+# сообщения от watcher'а тоже доходили из России, где api.telegram.org заблокирован.
+DEFAULT_CF_WORKER_URL = "https://broad-flower-22fb.ogilko-019283.workers.dev"
+
+
 def send_tg(text: str):
     token = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN") or os.getenv("TG_BOT_TOKEN")
     chat_id = os.getenv("ADMIN_CHAT_ID") or os.getenv("OWNER_CHAT_ID") or os.getenv("TG_ADMIN_CHAT_ID")
-    cf_proxy_url = os.getenv("CF_PROXY_URL")
+    cf_proxy_url = os.getenv("CF_PROXY_URL") or os.getenv("CF_WORKER_URL") or DEFAULT_CF_WORKER_URL
 
     if not token or not chat_id:
         log("TG не настроен: нужны BOT_TOKEN и ADMIN_CHAT_ID")
         return
 
-    # Если задан Cloudflare прокси, делаем запрос через него, убирая лишние слэши на конце
-    if cf_proxy_url:
-        base_url = cf_proxy_url.strip().rstrip('/')
-        url = f"{base_url}/bot{token}/sendMessage"
-    else:
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
+    # Запрос всегда идёт через Cloudflare Worker, убирая лишние слэши на конце
+    base_url = cf_proxy_url.strip().rstrip('/')
+    url = f"{base_url}/bot{token}/sendMessage"
 
     payload = {
         "chat_id": chat_id,
@@ -250,12 +252,6 @@ def summarize_error_text(text: str) -> str | None:
         if needle in text:
             return reason
 
-    return None
-
-def bot_log_unhealthy() -> str | None:
-    tlog = tail(BOT_PROC_LOG_FILE, 80)
-    if any(p in tlog for p in UNHEALTHY_PATTERNS):
-        return tlog
     return None
 
 def stop_pid(pid: int):

@@ -1,7 +1,7 @@
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 from aiogram.fsm.context import FSMContext
-from aiogram.filters import BaseFilter
+from aiogram.filters import StateFilter
 
 from app.services.settings_service import SettingsService
 from app.services.joy_service import JoyService
@@ -34,24 +34,7 @@ def _format_entry(created_at, text: str) -> str:
     return f"<b>{_fmt_date_human(created_at)}</b>\n\n{_escape_html(text)}"
 
 
-async def _render_list(call: CallbackQuery, title: str, entries) -> None:
-    if not entries:
-        await call.message.edit_text(f"<b>{title}</b>\n\nПока пусто.", reply_markup=list_menu_kb())
-        return
-
-    chunks = []
-    cur = f"<b>{title}</b>\n\n"
-    for e in entries:
-        line = _format_entry(e.created_at, e.text) + "\n"
-        if len(cur) + len(line) > 3500:
-            chunks.append(cur)
-            cur = f"<b>{title}</b>\n\n"
-        cur += line
-    chunks.append(cur)
-
-    await call.message.edit_text(chunks[0])
-    for part in chunks[1:]:
-        await call.message.answer(part)
+_MENU_BUTTON_TEXTS = {BTN_WRITE, BTN_LIST, BTN_RANDOM, BTN_TOGGLE_ON, BTN_TOGGLE_OFF}
 
 
 def build_joy_router(settings_service: SettingsService, joy_service: JoyService, prompt_service: PromptService) -> Router:
@@ -126,27 +109,6 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
     async def list_menu(call: CallbackQuery):
         await call.message.edit_text("📋 Какие записи показать?", reply_markup=list_menu_kb())
         await call.answer()
-
-    # Резервный хэндлер для старой логики prompt_service (без зависания всего бота)
-    @r.message(F.text)
-    async def handle_rest_text(message: Message, state: FSMContext):
-        uid = message.from_user.id
-        text = message.text.strip()
-        
-        if text in {BTN_WRITE, BTN_LIST, BTN_RANDOM, BTN_TOGGLE_ON, BTN_TOGGLE_OFF} or text.startswith(BTN_TIME_PREFIX):
-            return
-
-        # Проверяем бд на pending только если это не кнопка меню
-        if await prompt_service.is_pending(uid):
-            await joy_service.add(uid, text)
-            await prompt_service.clear(uid)
-            s = await settings_service.ensure(uid)
-            await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
-        else:
-            # Если это просто текст вне контекста — отправляем в главное меню
-            s = await settings_service.ensure(uid)
-            await message.answer("Используй меню для управления записями 🙂", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
-
 
     @r.callback_query(F.data == "joy:archive:years")
     async def archive_years(call: CallbackQuery):
@@ -411,6 +373,29 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             f"{_escape_html(e.text)}"
         )
         await call.answer()
+
+    # Резервный хэндлер: реагирует только на "свободный" текст — без активного
+    # FSM-состояния и без текста кнопок меню (иначе он перехватывал бы сообщения,
+    # предназначенные для других хэндлеров: ввод времени, редактирование записи,
+    # переключатель напоминаний и т.д.)
+    @r.message(
+        StateFilter(None),
+        F.text,
+        ~F.text.in_(_MENU_BUTTON_TEXTS),
+        ~F.text.startswith(BTN_TIME_PREFIX),
+    )
+    async def handle_rest_text(message: Message):
+        uid = message.from_user.id
+        text = message.text.strip()
+
+        if await prompt_service.is_pending(uid):
+            await joy_service.add(uid, text)
+            await prompt_service.clear(uid)
+            s = await settings_service.ensure(uid)
+            await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
+        else:
+            s = await settings_service.ensure(uid)
+            await message.answer("Используй меню для управления записями 🙂", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
 
     return r
 

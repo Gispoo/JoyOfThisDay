@@ -8,8 +8,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
-from aiohttp import web
+from aiogram.exceptions import TelegramConflictError, TelegramNetworkError
 
 from app.config.settings import Settings
 from app.db.engine import create_engine_and_sessionmaker, init_db
@@ -49,18 +48,22 @@ async def main() -> None:
     load_env()
 
     settings = Settings()
-    log.info("Starting JoyBot in Webhook mode...")
+    log.info("Starting JoyBot in polling mode...")
 
     engine, session_factory = create_engine_and_sessionmaker(settings.database_url)
     await init_db(engine)
 
-    # ЖЕСТКО ПРОПИСЫВАЕМ ТВОЙ ВОРКЕР (БЕЗ КОММЕНТАРИЕВ И ЛИШНИХ СИМВОЛОВ)
-    worker_url = "https://broad-flower-22fb.ogilko-019283.workers.dev"
-    
-    log.info("Using Cloudflare Worker for outbound requests: %s", worker_url)
+    # Все запросы к Telegram Bot API идут через Cloudflare Worker — так бот
+    # работает из России, где api.telegram.org заблокирован напрямую.
+    # Никакого входящего трафика (webhook/tunnel) не требуется: polling
+    # использует только исходящие запросы, поэтому "плавающий" адрес
+    # Cloudflare Quick Tunnel больше не может сломать бота после ребута сервера.
+    worker_url = settings.cf_worker_url.strip().rstrip("/")
+
+    log.info("Using Cloudflare Worker for Telegram API requests: %s", worker_url)
     custom_server = TelegramAPIServer(
         base=f"{worker_url}/bot{{token}}/{{method}}",
-        file=f"{worker_url}/file/bot{{token}}/{{method}}"
+        file=f"{worker_url}/file/bot{{token}}/{{method}}",
     )
     session = AiohttpSession(api=custom_server)
 
@@ -69,6 +72,14 @@ async def main() -> None:
         session=session,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
+
+    try:
+        me = await bot.get_me()
+        log.info("Telegram OK via Cloudflare Worker. Bot username: @%s (id=%s)", me.username, me.id)
+    except Exception:
+        log.exception("Cannot reach Telegram via Cloudflare Worker (get_me failed).")
+        await bot.session.close()
+        raise
 
     dp = Dispatcher()
 
@@ -88,37 +99,22 @@ async def main() -> None:
     root_router = build_root_router(settings_service, joy_service, scheduler_service, prompt_service)
     dp.include_router(root_router)
 
-    # Конфигурируем веб-сервер бота на локальном порту 8080
-    app = web.Application()
-    webhook_path = f"/webhook/bot{settings.bot_token}"
-    full_webhook_url = f"{worker_url}{webhook_path}"
+    # На случай, если ранее был установлен webhook — иначе getUpdates не заработает.
+    await bot.delete_webhook(drop_pending_updates=True)
 
-    from aiogram.webhook.aiohttp_server import SimpleRequestHandler
-
-    # Возвращаем SimpleRequestHandler, но включаем фоновый режим обработки
-    handler = SimpleRequestHandler(
-        dispatcher=dp,
-        bot=bot,
-        handle_in_background=True  # Вот это спасет от таймаутов!
-    )
-    handler.register(app, path=webhook_path)
-    setup_application(app, dp, bot=bot)
-
-    # Устанавливаем вебхук через наш Cloudflare-прокси
-    await bot.set_webhook(url=full_webhook_url, drop_pending_updates=True)
-    log.info("Webhook set to: %s", full_webhook_url)
-
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 8080)
-    
-    log.info("Webhook server running locally on http://127.0.0.1:8080")
-    await site.start()
-
+    log.info("Routers registered. Starting polling...")
     try:
-        await asyncio.Event().wait()
+        await dp.start_polling(bot)
+    except TelegramConflictError:
+        log.exception("TelegramConflictError: another bot instance is running.")
+        raise
+    except TelegramNetworkError:
+        log.exception("TelegramNetworkError. Exiting, watcher will not auto-restart.")
+        raise
+    except Exception:
+        log.exception("Unexpected error in polling. Exiting, watcher will not auto-restart.")
+        raise
     finally:
-        await runner.cleanup()
         await bot.session.close()
 
 if __name__ == "__main__":

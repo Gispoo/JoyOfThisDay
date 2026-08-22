@@ -38,43 +38,6 @@ def list_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open")],
     ])
 
-def list_menu_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="Неделя", callback_data="joy:list:week"),
-            InlineKeyboardButton(text="Месяц", callback_data="joy:list:month"),
-            InlineKeyboardButton(text="Ранее", callback_data="joy:archive:years"),
-        ],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open")],
-    ])
-
-def archive_months_kb(year: int, months: list[int]) -> InlineKeyboardMarkup:
-    month_names = {
-        1: "Янв", 2: "Фев", 3: "Мар", 4: "Апр",
-        5: "Май", 6: "Июн", 7: "Июл", 8: "Авг",
-        9: "Сен", 10: "Окт", 11: "Ноя", 12: "Дек",
-    }
-
-    rows = []
-    row = []
-
-    for month in months:
-        row.append(
-            InlineKeyboardButton(
-                text=month_names[month],
-                callback_data=f"joy:archive:month:{year}:{month}"
-            )
-        )
-        if len(row) == 3:
-            rows.append(row)
-            row = []
-
-    if row:
-        rows.append(row)
-
-    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="joy:archive:years")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
 def ask_now_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✍️ Ответить", callback_data="joy:write")],
