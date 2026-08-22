@@ -20,6 +20,7 @@ from app.bot.keyboards import (
     archive_delete_confirm_kb,
     main_menu_reply_kb,
     time_picker_kb,
+    write_date_kb,
     entry_view_kb, delete_confirm_kb,
     BTN_WRITE, BTN_LIST, BTN_RANDOM,
     BTN_TOGGLE_ON, BTN_TOGGLE_OFF,
@@ -40,48 +41,62 @@ _MENU_BUTTON_TEXTS = {BTN_WRITE, BTN_LIST, BTN_RANDOM, BTN_TOGGLE_ON, BTN_TOGGLE
 def build_joy_router(settings_service: SettingsService, joy_service: JoyService, prompt_service: PromptService) -> Router:
     r = Router()
 
+    # Если во время ожидания текста/даты нажали кнопку меню — НЕ считаем это
+    # ответом на текущий шаг, а выполняем действие кнопки. Общая логика для
+    # joy_text и write_custom_date, чтобы кнопки меню работали одинаково
+    # на любом промежуточном шаге записи радости.
+    async def handle_menu_button_text(message: Message, state: FSMContext, text: str) -> bool:
+        if text not in _MENU_BUTTON_TEXTS and not text.startswith(BTN_TIME_PREFIX):
+            return False
+
+        uid = message.from_user.id
+        await state.clear()
+
+        if text == BTN_LIST:
+            await message.answer("📋 Какие записи показать?", reply_markup=list_menu_kb())
+            return True
+
+        if text == BTN_RANDOM:
+            e = await joy_service.random_one(uid)
+            if not e:
+                await message.answer("Пока нет записей.")
+            else:
+                await message.answer("🎲 Случайная радость:\n\n" + _format_entry(e.created_at, e.text))
+            return True
+
+        if text.startswith(BTN_TIME_PREFIX):
+            s = await settings_service.ensure(uid)
+            await message.answer(
+                f"⏰ Выбери время ежедневного вопроса.\nТекущее: <b>{s.ask_time_hhmm}</b>",
+                reply_markup=time_picker_kb(s.ask_time_hhmm),
+            )
+            return True
+
+        if text in {BTN_TOGGLE_ON, BTN_TOGGLE_OFF}:
+            s = await settings_service.toggle(uid)
+            await message.answer("Готово ✅", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
+            return True
+
+        if text == BTN_WRITE:
+            await message.answer("За какой день запись? 📅", reply_markup=write_date_kb())
+            return True
+
+        return False
+
     @r.message(JoyStates.waiting_joy_text, F.text)
     async def joy_text(message: Message, state: FSMContext):
         text = message.text.strip()
         uid = message.from_user.id
 
-        # Если в режиме ввода радости нажали кнопку меню — НЕ записываем, а выполняем действие
-        if text in {BTN_LIST, BTN_RANDOM, BTN_WRITE, BTN_TOGGLE_ON, BTN_TOGGLE_OFF} or text.startswith(BTN_TIME_PREFIX):
-            await state.clear()
+        if await handle_menu_button_text(message, state, text):
+            return
 
-            if text == BTN_LIST:
-                await message.answer("📋 Какие записи показать?", reply_markup=list_menu_kb())
-                return
+        # Обычный текст — записываем как радость (для выбранной даты, если она была выбрана)
+        data = await state.get_data()
+        for_date = date.fromisoformat(data["for_date"]) if data.get("for_date") else None
 
-            if text == BTN_RANDOM:
-                e = await joy_service.random_one(uid)
-                if not e:
-                    await message.answer("Пока нет записей.")
-                else:
-                    await message.answer("🎲 Случайная радость:\n\n" + _format_entry(e.created_at, e.text))
-                return
-
-            if text.startswith(BTN_TIME_PREFIX):
-                s = await settings_service.ensure(uid)
-                await message.answer(
-                    f"⏰ Выбери время ежедневного вопроса.\nТекущее: <b>{s.ask_time_hhmm}</b>",
-                    reply_markup=time_picker_kb(s.ask_time_hhmm),
-                )
-                return
-
-            if text in {BTN_TOGGLE_ON, BTN_TOGGLE_OFF}:
-                s = await settings_service.toggle(uid)
-                await message.answer("Готово ✅", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
-                return
-
-            if text == BTN_WRITE:
-                await state.set_state(JoyStates.waiting_joy_text)
-                await message.answer("✍️ Напиши радость дня одним сообщением.")
-                return
-
-        # Обычный текст — записываем как радость
         try:
-            await joy_service.add(uid, text)
+            await joy_service.add(uid, text, for_date=for_date)
             # Чистим также и в prompt_service на случай, если запись пришла по шедуллеру
             await prompt_service.clear(uid)
         except ValueError:
@@ -92,12 +107,51 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         s = await settings_service.ensure(uid)
         await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
 
-    # --- Reply menu: "Записать радость"
+    # --- Reply menu: "Записать радость" — сперва быстрый выбор даты
     @r.message(F.text == BTN_WRITE)
     async def write_from_menu(message: Message, state: FSMContext):
-        await message.answer("Что сегодня порадовало? 🙂")
-        await state.set_state(JoyStates.waiting_joy_text)
-        await prompt_service.mark_pending(message.from_user.id)
+        await state.clear()
+        await message.answer("За какой день запись? 📅", reply_markup=write_date_kb())
+
+    # --- Выбор даты: быстрые пресеты (сегодня/вчера/позавчера) или своя дата
+    @r.callback_query(F.data.startswith("joy:wdate:"))
+    async def write_pick_date(call: CallbackQuery, state: FSMContext):
+        value = call.data.split(":", 2)[2]
+
+        if value == "custom":
+            await state.set_state(JoyStates.waiting_write_date_custom)
+            await call.message.edit_text(
+                "Введи дату в формате ДД.ММ или ДД.ММ.ГГГГ\nНапример: 15.08 или 15.08.2025"
+            )
+            await call.answer()
+            return
+
+        target_date = (datetime.utcnow() - timedelta(days=int(value))).date()
+        prompt = await _enter_write_state(state, prompt_service, call.from_user.id, target_date)
+        await call.message.edit_text(prompt)
+        await call.answer()
+
+    # --- Своя дата, введённая текстом
+    @r.message(JoyStates.waiting_write_date_custom, F.text)
+    async def write_custom_date(message: Message, state: FSMContext):
+        text = message.text.strip()
+
+        if await handle_menu_button_text(message, state, text):
+            return
+
+        target_date = _parse_date_input(text)
+        today = datetime.utcnow().date()
+
+        if target_date is None:
+            await message.answer("Не понял дату 🤔 Формат: ДД.ММ или ДД.ММ.ГГГГ, например 15.08.2025")
+            return
+
+        if target_date > today:
+            await message.answer("Дата в будущем — так нельзя 🙂 Введи дату не позже сегодняшней.")
+            return
+
+        prompt = await _enter_write_state(state, prompt_service, message.from_user.id, target_date)
+        await message.answer(prompt)
 
     # --- Reply menu: "Записи"
     @r.message(F.text == BTN_LIST)
@@ -398,6 +452,46 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             await message.answer("Используй меню для управления записями 🙂", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
 
     return r
+
+async def _enter_write_state(state: FSMContext, prompt_service: PromptService, uid: int, target_date: date) -> str:
+    await state.set_state(JoyStates.waiting_joy_text)
+    await state.update_data(for_date=target_date.isoformat())
+    await prompt_service.mark_pending(uid)
+    return f"✍️ Напиши, что порадовало ({_date_label(target_date)}), одним сообщением."
+
+
+def _date_label(d: date) -> str:
+    diff = (datetime.utcnow().date() - d).days
+    if diff == 0:
+        return "сегодня"
+    if diff == 1:
+        return "вчера"
+    if diff == 2:
+        return "позавчера"
+    return _fmt_date_human(d)
+
+
+def _parse_date_input(text: str) -> date | None:
+    text = text.strip()
+    today = datetime.utcnow().date()
+
+    for fmt in ("%d.%m.%Y", "%d.%m.%y", "%d.%m"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+
+        if fmt != "%d.%m":
+            return parsed.date()
+
+        # Без года — берём текущий, а если получилось в будущем, откатываемся на год назад
+        candidate = parsed.replace(year=today.year).date()
+        if candidate > today:
+            candidate = parsed.replace(year=today.year - 1).date()
+        return candidate
+
+    return None
+
 
 def _since_for_period(period: str) -> datetime | None:
     now = datetime.utcnow()

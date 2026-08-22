@@ -1,5 +1,5 @@
 from typing import Protocol, Optional, Sequence
-from datetime import datetime
+from datetime import datetime, date
 
 from app.db.models import UserSettings, JoyEntry
 
@@ -11,7 +11,7 @@ class IUserSettingsRepo(Protocol):
 
 
 class IJoyRepo(Protocol):
-    async def add(self, user_id: int, text: str) -> JoyEntry: ...
+    async def add(self, user_id: int, text: str, for_date: Optional[date] = None) -> JoyEntry: ...
     async def list_by_period(self, user_id: int, since: Optional[datetime]) -> Sequence[JoyEntry]: ...
     async def random_one(self, user_id: int) -> Optional[JoyEntry]: ...
 

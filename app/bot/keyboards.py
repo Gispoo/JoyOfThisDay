@@ -38,6 +38,18 @@ def list_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:open")],
     ])
 
+def write_date_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="Сегодня", callback_data="joy:wdate:0"),
+            InlineKeyboardButton(text="Вчера", callback_data="joy:wdate:1"),
+            InlineKeyboardButton(text="Позавчера", callback_data="joy:wdate:2"),
+        ],
+        [InlineKeyboardButton(text="📅 Другая дата", callback_data="joy:wdate:custom")],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="menu:open")],
+    ])
+
+
 def ask_now_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✍️ Ответить", callback_data="joy:write")],

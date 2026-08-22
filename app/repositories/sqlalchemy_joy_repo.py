@@ -1,6 +1,6 @@
 import random
 from typing import Optional, Sequence
-from datetime import datetime
+from datetime import datetime, date
 
 from sqlalchemy import select, func, delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
@@ -13,9 +13,13 @@ class SqlAlchemyJoyRepo(IJoyRepo):
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._sf = session_factory
 
-    async def add(self, user_id: int, text: str) -> JoyEntry:
+    async def add(self, user_id: int, text: str, for_date: Optional[date] = None) -> JoyEntry:
         async with self._sf() as s:
-            entry = JoyEntry(user_id=user_id, text=text)
+            if for_date is not None:
+                created_at = datetime.combine(for_date, datetime.utcnow().time())
+                entry = JoyEntry(user_id=user_id, text=text, created_at=created_at)
+            else:
+                entry = JoyEntry(user_id=user_id, text=text)
             s.add(entry)
             await s.commit()
             await s.refresh(entry)

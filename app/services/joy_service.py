@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, date, timedelta
 from typing import Optional, Sequence, Tuple
 
 from app.db.models import JoyEntry
@@ -9,11 +9,11 @@ class JoyService:
     def __init__(self, joy_repo: IJoyRepo):
         self._joy_repo = joy_repo
 
-    async def add(self, user_id: int, text: str) -> JoyEntry:
+    async def add(self, user_id: int, text: str, for_date: Optional[date] = None) -> JoyEntry:
         text = text.strip()
         if not text:
             raise ValueError("Empty joy text")
-        return await self._joy_repo.add(user_id, text)
+        return await self._joy_repo.add(user_id, text, for_date=for_date)
 
     async def list_all(self, user_id: int) -> Sequence[JoyEntry]:
         return await self._joy_repo.list_by_period(user_id, since=None)
