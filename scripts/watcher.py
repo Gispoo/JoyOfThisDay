@@ -2,8 +2,15 @@ import os, sys, time, signal, subprocess
 from datetime import datetime, date, timedelta
 import requests
 
-WATCHER_PID_FILE = "watcher_joybot.pid"
-BOT_PID_FILE = "joybot.pid"
+# watcher.py живёт в scripts/, но все относительные пути (env, logs, run, data)
+# должны считаться от корня проекта — иначе поведение будет зависеть от того,
+# из какой директории его запустили (systemd/nssm/руками).
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(BASE_DIR)
+
+RUN_DIR = "run"
+WATCHER_PID_FILE = os.path.join(RUN_DIR, "watcher_joybot.pid")
+BOT_PID_FILE = os.path.join(RUN_DIR, "joybot.pid")
 
 CHECK_INTERVAL = 10
 DAILY_OK_HOUR = 12
@@ -125,7 +132,8 @@ def is_alive(pid: int | None) -> bool:
         return False
 
 def ensure_project_venv():
-    expected = os.path.normcase(os.path.abspath(os.path.join(os.getcwd(), ".venv", "Scripts", "python.exe")))
+    venv_python = os.path.join("Scripts", "python.exe") if os.name == "nt" else os.path.join("bin", "python")
+    expected = os.path.normcase(os.path.abspath(os.path.join(os.getcwd(), ".venv", venv_python)))
     actual = os.path.normcase(os.path.abspath(sys.executable))
 
     if actual != expected:
@@ -152,6 +160,7 @@ def read_pid(p):
 
 def write_pid(p, pid: int):
     try:
+        os.makedirs(RUN_DIR, exist_ok=True)
         open(p, "w", encoding="utf-8").write(str(pid))
     except Exception as e:
         log(f"PID write fail {p}: {e}")
@@ -275,7 +284,7 @@ def start_bot():
     rotate_log_file(BOT_PROC_LOG_FILE)
     bot_log = open(BOT_PROC_LOG_FILE, "a", encoding="utf-8", buffering=1)
 
-    cmd = [sys.executable, "-u", os.path.join(os.getcwd(), "main.py")]
+    cmd = [sys.executable, "-u", "-m", "app.main"]
 
     kwargs = dict(stdout=bot_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                   cwd=os.getcwd(), env=os.environ.copy())
@@ -412,7 +421,7 @@ def loop():
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("python watcher_JoyOfThisDay.py start|stop|status|run")
+        print("python scripts\\watcher.py start|stop|status|run")
         raise SystemExit(0)
     c = sys.argv[1].lower()
     if c == "start":
