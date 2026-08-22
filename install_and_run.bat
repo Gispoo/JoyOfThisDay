@@ -106,6 +106,15 @@ if %errorlevel%==0 (
     tools\nssm.exe install "%SERVICE%" "%VENV_PY%"
 )
 
+rem На случай, если бот/вотчер когда-то были запущены не через эту службу
+rem (вручную, из консоли, из старой версии службы и т.п.) — иначе старый
+rem процесс останется висеть, будет держать long polling Telegram, и новая
+rem служба будет либо конфликтовать с ним, либо вы продолжите видеть старое
+rem поведение бота даже после обновления кода.
+echo Проверяю и останавливаю старые процессы бота (если остались)...
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.ExecutablePath -ieq '%VENV_PY%' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
+tools\nssm.exe set "%SERVICE%" Application "%VENV_PY%"
 tools\nssm.exe set "%SERVICE%" AppParameters "-u scripts\watcher.py run"
 tools\nssm.exe set "%SERVICE%" AppDirectory "%CD%"
 tools\nssm.exe set "%SERVICE%" Start SERVICE_AUTO_START
@@ -120,11 +129,22 @@ tools\nssm.exe set "%SERVICE%" AppRotateBytes 5242880
 echo === 5/5: запуск ===
 tools\nssm.exe start "%SERVICE%"
 
+timeout /t 3 /nobreak >nul
+echo.
+echo --- Статус службы ---
+tools\nssm.exe status "%SERVICE%"
+echo --- Последние строки лога вотчера (logs\watcher_joybot.log) ---
+powershell -NoProfile -Command "if (Test-Path 'logs\watcher_joybot.log') { Get-Content 'logs\watcher_joybot.log' -Tail 15 } else { Write-Host '(лога пока нет)' }"
+echo ---------------------
+
 echo.
 echo Готово. Служба "%SERVICE%" установлена и запущена.
 echo Она сама стартует при загрузке Windows и сама перезапускается,
 echo если процесс вотчера упадёт (падение самого бота вотчер обрабатывает
 echo по своей логике — см. ReadMe.md).
+echo.
+echo Если статус выше не "SERVICE_RUNNING", или в логе видна ошибка —
+echo пришлите этот вывод для диагностики, не гадая вслепую.
 echo.
 echo Управление:
 echo   tools\nssm.exe status %SERVICE%

@@ -121,7 +121,7 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         if value == "custom":
             await state.set_state(JoyStates.waiting_write_date_custom)
             await call.message.edit_text(
-                "Введи дату в формате ДД.ММ или ДД.ММ.ГГГГ\nНапример: 15.08 или 15.08.2025"
+                "Введи дату, например: 15.08, 15.08.2025 или 15 августа"
             )
             await call.answer()
             return
@@ -143,7 +143,7 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         today = datetime.utcnow().date()
 
         if target_date is None:
-            await message.answer("Не понял дату 🤔 Формат: ДД.ММ или ДД.ММ.ГГГГ, например 15.08.2025")
+            await message.answer("Не понял дату 🤔 Например: 15.08, 15.08.2025 или 15 августа")
             return
 
         if target_date > today:
@@ -471,10 +471,45 @@ def _date_label(d: date) -> str:
     return _fmt_date_human(d)
 
 
+# Стем — минимальная часть слова, по которой узнаём месяц: покрывает и родительный
+# падеж ("1 августа"), и именительный ("август"), и сокращения ("авг"). "март" стоит
+# раньше "ма", чтобы "марта"/"март" не попали в веточку мая.
+_MONTH_STEMS = [
+    ("янв", 1), ("февр", 2), ("март", 3), ("апрел", 4), ("июн", 6), ("июл", 7),
+    ("авг", 8), ("сент", 9), ("окт", 10), ("нояб", 11), ("дек", 12), ("ма", 5),
+]
+
+
+def _match_month_word(word: str) -> int | None:
+    word = word.lower()
+    for stem, month in _MONTH_STEMS:
+        if word.startswith(stem):
+            return month
+    return None
+
+
 def _parse_date_input(text: str) -> date | None:
     text = text.strip()
     today = datetime.utcnow().date()
 
+    # "1 августа" / "01 августа 2025" — день словом-месяцем, год не обязателен
+    parts = text.split()
+    if len(parts) in (2, 3) and parts[0].isdigit():
+        month = _match_month_word(parts[1])
+        if month is not None:
+            try:
+                day = int(parts[0])
+                if len(parts) == 3 and parts[2].isdigit():
+                    return date(int(parts[2]), month, day)
+                candidate = date(today.year, month, day)
+                if candidate > today:
+                    candidate = date(today.year - 1, month, day)
+                return candidate
+            except ValueError:
+                return None
+
+    # "1.08" / "01.08" / "1.8" / "01.8" / с годом или без — strptime сам терпим
+    # к отсутствию ведущего нуля в дне и месяце
     for fmt in ("%d.%m.%Y", "%d.%m.%y", "%d.%m"):
         try:
             parsed = datetime.strptime(text, fmt)
