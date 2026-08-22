@@ -1,5 +1,5 @@
 import os, sys, time, signal, subprocess
-from datetime import datetime, date, timedelta
+from datetime import datetime
 import requests
 
 # watcher.py живёт в scripts/, но все относительные пути (env, logs, run, data)
@@ -13,7 +13,6 @@ WATCHER_PID_FILE = os.path.join(RUN_DIR, "watcher_joybot.pid")
 BOT_PID_FILE = os.path.join(RUN_DIR, "joybot.pid")
 
 CHECK_INTERVAL = 10
-DAILY_OK_HOUR = 12
 
 # анти-дребезг
 RESTART_WINDOW_MINUTES = 10
@@ -333,10 +332,6 @@ def loop():
     load_env()
     ensure_project_venv()
     ensure_single_watcher()
-    send_tg("▶️ JoyOfThisDay watcher запущен")
-
-    crash_today = 0
-    last_ok: date | None = None
 
     proc = None
     bot_pid = None
@@ -348,17 +343,18 @@ def loop():
     if old_pid and is_alive(old_pid):
         bot_pid = old_pid
         log(f"bot already running pid={bot_pid}; keep it")
-        send_tg("✅ JoyOfThisDay бот уже запущен")
+        bot_status = "бот уже был запущен"
     else:
         rm(BOT_PID_FILE)
         proc = start_bot()
         bot_pid = proc.pid
-        send_tg("▶️ JoyOfThisDay бот запущен")
+        bot_status = "бот запущен"
+
+    send_tg(f"▶️ JoyOfThisDay: watcher запущен, {bot_status}")
 
     bot_log_pos = file_size(BOT_PROC_LOG_FILE)
 
     while True:
-        now = datetime.now()
         rotate_logs()
 
         new_log, bot_log_pos = read_since(BOT_PROC_LOG_FILE, bot_log_pos)
@@ -374,7 +370,6 @@ def loop():
                 exited = not is_alive(bot_pid)
 
             if exited:
-                crash_today += 1
                 full_tail = tail(BOT_PROC_LOG_FILE, CRASH_TAIL_LINES)
                 reason = summarize_error_text(new_log) or summarize_error_text(full_tail) or "процесс завершился"
 
@@ -404,18 +399,6 @@ def loop():
                         "Подробности: logs/joybot.proc.log"
                     )
                     health_alert_sent = True
-
-        if now.hour >= DAILY_OK_HOUR and (last_ok is None or last_ok != now.date()):
-            if bot_failed:
-                msg = f"❌ JoyOfThisDay: бот остановлен. Авто-рестарт выключен. Падений сегодня: {crash_today}."
-            elif bot_pid and is_alive(bot_pid):
-                msg = "✅ JoyOfThisDay: бот запущен."
-            else:
-                msg = "⚠️ JoyOfThisDay: бот не запущен."
-
-            send_tg(msg)
-            last_ok = now.date()
-            crash_today = 0
 
         time.sleep(CHECK_INTERVAL)
 

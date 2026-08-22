@@ -7,6 +7,7 @@ from app.services.settings_service import SettingsService
 from app.services.joy_service import JoyService
 from app.services.prompt_service import PromptService
 from app.bot.states import JoyStates
+from app.bot.prompt_cleanup import remember_prompt, clear_prompt
 from collections import defaultdict
 from datetime import datetime, timedelta, date
 
@@ -50,6 +51,7 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             return False
 
         uid = message.from_user.id
+        await clear_prompt(message.bot, state)
         await state.clear()
 
         if text == BTN_LIST:
@@ -103,6 +105,7 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             await message.answer("Пусто 😅 Напиши текстом.")
             return
 
+        await clear_prompt(message.bot, state)
         await state.clear()
         s = await settings_service.ensure(uid)
         await message.answer("✅ Записал!", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
@@ -110,8 +113,10 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
     # --- Reply menu: "Записать радость" — сперва быстрый выбор даты
     @r.message(F.text == BTN_WRITE)
     async def write_from_menu(message: Message, state: FSMContext):
+        await clear_prompt(message.bot, state)
         await state.clear()
-        await message.answer("За какой день запись? 📅", reply_markup=write_date_kb())
+        sent = await message.answer("За какой день запись? 📅", reply_markup=write_date_kb())
+        await remember_prompt(state, sent)
 
     # --- Выбор даты: быстрые пресеты (сегодня/вчера/позавчера) или своя дата
     @r.callback_query(F.data.startswith("joy:wdate:"))
@@ -150,8 +155,10 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             await message.answer("Дата в будущем — так нельзя 🙂 Введи дату не позже сегодняшней.")
             return
 
+        await clear_prompt(message.bot, state)
         prompt = await _enter_write_state(state, prompt_service, message.from_user.id, target_date)
-        await message.answer(prompt)
+        sent = await message.answer(prompt)
+        await remember_prompt(state, sent)
 
     # --- Reply menu: "Записи"
     @r.message(F.text == BTN_LIST)
@@ -279,7 +286,8 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             is_archive_edit=True,
         )
 
-        await call.message.answer("✏️ Пришли новый текст для этой радости одним сообщением.")
+        sent = await call.message.answer("✏️ Пришли новый текст для этой радости одним сообщением.")
+        await remember_prompt(state, sent)
         await call.answer()
 
     @r.callback_query(F.data.startswith("joy:list:"))
@@ -348,7 +356,8 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
         await state.set_state(JoyStates.waiting_edit_text)
         await state.update_data(entry_id=int(entry_id), period=period, offset=int(off))
 
-        await call.message.answer("✏️ Пришли новый текст для этой радости одним сообщением.")
+        sent = await call.message.answer("✏️ Пришли новый текст для этой радости одним сообщением.")
+        await remember_prompt(state, sent)
         await call.answer()
 
     @r.message(JoyStates.waiting_edit_text, F.text)
@@ -365,6 +374,7 @@ def build_joy_router(settings_service: SettingsService, joy_service: JoyService,
             await message.answer("Пусто 😅 Напиши текстом.")
             return
 
+        await clear_prompt(message.bot, state)
         await state.clear()
 
         s = await settings_service.ensure(message.from_user.id)

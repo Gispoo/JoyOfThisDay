@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 from app.services.settings_service import SettingsService
 from app.bot.keyboards import main_menu_reply_kb, time_picker_kb, BTN_TIME_PREFIX, BTN_TOGGLE_ON, BTN_TOGGLE_OFF
 from app.bot.states import JoyStates
+from app.bot.prompt_cleanup import remember_prompt, clear_prompt
 
 
 def _is_valid_hhmm(hhmm: str) -> bool:
@@ -84,7 +85,8 @@ def build_settings_router(settings_service: SettingsService) -> Router:
     @r.callback_query(F.data == "settings:time_custom")
     async def time_custom(call: CallbackQuery, state: FSMContext):
         await state.set_state(JoyStates.waiting_custom_time)
-        await call.message.answer("⌨️ Введи время в формате HH:MM (например 22:00).")
+        sent = await call.message.answer("⌨️ Введи время в формате HH:MM (например 22:00).")
+        await remember_prompt(state, sent)
         await call.answer()
 
     @r.message(JoyStates.waiting_custom_time, F.text)
@@ -95,6 +97,7 @@ def build_settings_router(settings_service: SettingsService) -> Router:
             return
 
         s = await settings_service.set_time(message.from_user.id, hhmm)
+        await clear_prompt(message.bot, state)
         await state.clear()
         await message.answer("✅ Время сохранено", reply_markup=main_menu_reply_kb(s.enabled, s.ask_time_hhmm))
 
