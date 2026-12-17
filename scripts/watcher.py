@@ -14,9 +14,12 @@ BOT_PID_FILE = os.path.join(RUN_DIR, "joybot.pid")
 
 CHECK_INTERVAL = 10
 
-# анти-дребезг
-RESTART_WINDOW_MINUTES = 10
-MAX_CRASHES_IN_WINDOW = 1
+# авто-перезапуск упавшего бота: не больше MAX_AUTO_RESTARTS раз подряд и не чаще раза
+# в RESTART_MIN_INTERVAL_MINUTES (считая от прошлого запуска). Если бот перед падением
+# проработал STABLE_RUN_MINUTES, счётчик обнуляется: это новый сбой, а не crash-loop.
+RESTART_MIN_INTERVAL_MINUTES = 10
+MAX_AUTO_RESTARTS = 2
+STABLE_RUN_MINUTES = 60
 
 LOG_DIR = "logs"
 WATCHER_LOG_FILE = os.path.join(LOG_DIR, "watcher_joybot.log")
@@ -361,6 +364,9 @@ def loop():
     bot_pid = None
     bot_failed = False
     health_alert_sent = False
+    restarts = 0  # авто-перезапусков подряд
+    restart_at = None  # когда перезапустить упавшего бота
+    launched_at = time.time()
 
     old_pid = read_live_pid(BOT_PID_FILE)
 
@@ -383,7 +389,17 @@ def loop():
 
         new_log, bot_log_pos = read_since(BOT_PROC_LOG_FILE, bot_log_pos)
 
-        if not bot_failed:
+        if restart_at is not None:
+            if time.time() >= restart_at:
+                rm(BOT_PID_FILE)
+                proc = start_bot()
+                bot_pid = proc.pid
+                launched_at = time.time()
+                restart_at = None
+                health_alert_sent = False
+                send_tg(f"🔄 JoyOfThisDay: бот перезапущен ({restarts} из {MAX_AUTO_RESTARTS})")
+
+        elif not bot_failed:
             rc = None
             exited = False
 
@@ -396,22 +412,36 @@ def loop():
             if exited:
                 full_tail = tail(BOT_PROC_LOG_FILE, CRASH_TAIL_LINES)
                 reason = summarize_error_text(new_log) or summarize_error_text(full_tail) or "процесс завершился"
-
-                log(f"bot stopped rc={rc}; reason={reason}; no restart by policy")
                 rm(BOT_PID_FILE)
-
                 code_text = str(rc) if rc is not None else "неизвестно"
+
+                if time.time() - launched_at >= STABLE_RUN_MINUTES * 60:
+                    restarts = 0
+
+                if restarts < MAX_AUTO_RESTARTS:
+                    restarts += 1
+                    restart_at = max(time.time(), launched_at + RESTART_MIN_INTERVAL_MINUTES * 60)
+                    when = datetime.fromtimestamp(restart_at).strftime("%H:%M")
+                    log(f"bot stopped rc={rc}; reason={reason}; restart {restarts}/{MAX_AUTO_RESTARTS} at {when}")
+                    plan = f"Перезапущу в {when} (попытка {restarts} из {MAX_AUTO_RESTARTS})."
+                else:
+                    bot_failed = True
+                    log(f"bot stopped rc={rc}; reason={reason}; no restart: {MAX_AUTO_RESTARTS} restarts in a row used")
+                    plan = (
+                        f"Авто-рестарт больше не выполняю: уже было {MAX_AUTO_RESTARTS} подряд.\n"
+                        "Запуск вручную: tools\\nssm.exe restart JoyWatcher"
+                    )
+
                 send_tg(
                     "❌ JoyOfThisDay бот остановился.\n"
                     f"Код: {code_text}\n"
                     f"Причина: {reason}\n"
-                    "Авто-рестарт не выполняю.\n"
+                    f"{plan}\n"
                     "Подробности: logs/joybot.proc.log"
                 )
 
                 proc = None
                 bot_pid = None
-                bot_failed = True
 
             else:
                 reason = summarize_error_text(new_log)
