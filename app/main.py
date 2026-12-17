@@ -66,6 +66,9 @@ async def main() -> None:
         file=f"{worker_url}/file/bot{{token}}/{{method}}",
     )
     session = AiohttpSession(api=custom_server)
+    # Провайдер рвёт повторный запрос в одном соединении с workers.dev: 17.12.2026 get_me прошёл,
+    # а следующий запрос получил WinError 10054, и бот не стартовал. Новое соединение на каждый запрос.
+    session._connector_init["force_close"] = True
 
     bot = Bot(
         token=settings.bot_token,
