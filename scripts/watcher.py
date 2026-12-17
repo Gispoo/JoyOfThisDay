@@ -142,9 +142,9 @@ def ensure_project_venv():
 
 def ensure_single_watcher():
     current = os.getpid()
-    old = read_pid(WATCHER_PID_FILE)
+    old = read_live_pid(WATCHER_PID_FILE)
 
-    if old and old != current and is_alive(old):
+    if old and old != current:
         log(f"another watcher already running pid={old}; exiting")
         raise SystemExit(0)
 
@@ -156,6 +156,30 @@ def read_pid(p):
         return int(open(p, "r", encoding="utf-8").read().strip())
     except Exception:
         return None
+
+def boot_time() -> float:
+    try:
+        if os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+            return time.time() - ctypes.windll.kernel32.GetTickCount64() / 1000
+        return time.time() - float(open("/proc/uptime").read().split()[0])
+    except Exception:
+        return 0.0
+
+
+def read_live_pid(p):
+    """pid из файла, только если файл записан после загрузки системы и процесс жив.
+    После перезагрузки старый номер достаётся чужому процессу: 16.12.2026 сервер упал,
+    pid бота занял svchost, вотчер решил «бот уже запущен» и не поднял его."""
+    pid = read_pid(p)
+    try:
+        if os.path.getmtime(p) < boot_time():
+            return None
+    except OSError:
+        return None
+    return pid if is_alive(pid) else None
+
 
 def write_pid(p, pid: int):
     try:
@@ -338,9 +362,9 @@ def loop():
     bot_failed = False
     health_alert_sent = False
 
-    old_pid = read_pid(BOT_PID_FILE)
+    old_pid = read_live_pid(BOT_PID_FILE)
 
-    if old_pid and is_alive(old_pid):
+    if old_pid:
         bot_pid = old_pid
         log(f"bot already running pid={bot_pid}; keep it")
         bot_status = "бот уже был запущен"
