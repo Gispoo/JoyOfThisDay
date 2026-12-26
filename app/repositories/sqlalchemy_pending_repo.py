@@ -1,6 +1,8 @@
-from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from app.db.models import PendingJoyPrompt
 from app.repositories.interfaces import IPendingPromptRepo
@@ -19,10 +21,10 @@ class SqlAlchemyPendingPromptRepo(IPendingPromptRepo):
                 s.add(PendingJoyPrompt(user_id=user_id))
             await s.commit()
 
-    async def has_pending(self, user_id: int) -> bool:
+    async def asked_at(self, user_id: int) -> Optional[datetime]:
         async with self._sf() as s:
             obj = await s.get(PendingJoyPrompt, user_id)
-            return obj is not None
+            return obj.asked_at if obj else None
 
     async def clear_pending(self, user_id: int) -> None:
         async with self._sf() as s:

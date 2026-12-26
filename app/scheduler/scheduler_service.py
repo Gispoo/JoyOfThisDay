@@ -1,3 +1,7 @@
+import asyncio
+import html
+import logging
+
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
@@ -5,13 +9,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
+from aiogram.types import ReplyKeyboardRemove
 
 from app.db.models import UserSettings
 from app.repositories.interfaces import IUserSettingsRepo
 from app.services.prompt_service import PromptService
 
-import logging
 log = logging.getLogger("joybot.scheduler")
+
+DEFAULT_QUESTION = "Что сегодня порадовало? 🙂"
+RETRY_PAUSES = (5, 20, 60, 180, 600)
 
 class SchedulerService:
     """
@@ -64,31 +71,28 @@ class SchedulerService:
         )
 
     async def _send_question(self, user_id: int) -> None:
-        try:
-            await self._bot.send_message(
-                chat_id=user_id,
-                text="Что сегодня порадовало? 🙂",
-            )
-            await self._prompt_service.mark_pending(user_id)
+        settings = await self._settings_repo.get_or_create(user_id)
 
-        except TelegramForbiddenError:
-            log.info("User %s blocked bot. Reminders disabled.", user_id)
-            # Пользователь заблокировал бота — отключаем напоминания
-            await self._settings_repo.set_enabled(user_id, False)
-
-            # Удаляем job этого пользователя из scheduler
+        # Связь с воркером рвётся по нескольку раз в день, без повторов вопрос терялся молча
+        for pause in (*RETRY_PAUSES, None):
             try:
-                self._scheduler.remove_job(self._job_id(user_id))
+                await self._bot.send_message(
+                    chat_id=user_id,
+                    text=html.escape(settings.question or DEFAULT_QUESTION),
+                    reply_markup=ReplyKeyboardRemove(),  # убирает старое кнопочное меню
+                )
+                await self._prompt_service.mark_pending(user_id)
+                return
+            except TelegramForbiddenError:
+                log.info("User %s blocked bot. Reminders disabled.", user_id)
+                await self._settings_repo.change(user_id, enabled=False)
+                await self.upsert_user_job(user_id)
+                return
+            except (TelegramNetworkError, TelegramRetryAfter) as e:
+                if pause is None:
+                    log.error("Question to %s not sent: %s", user_id, e)
+                    return
+                await asyncio.sleep(max(pause, getattr(e, "retry_after", 0)))
             except Exception:
-                pass
-
-            return
-
-        except TelegramRetryAfter:
-            return
-
-        except TelegramNetworkError:
-            return
-
-        except Exception:
-            return
+                log.exception("Question to %s not sent", user_id)
+                return

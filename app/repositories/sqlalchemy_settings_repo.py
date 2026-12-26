@@ -1,3 +1,5 @@
+from typing import Any
+
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from app.config.settings import Settings
@@ -11,47 +13,20 @@ class SqlAlchemyUserSettingsRepo(IUserSettingsRepo):
         self._app_settings = settings
 
     async def get_or_create(self, user_id: int) -> UserSettings:
+        return await self.change(user_id)
+
+    async def change(self, user_id: int, **values: Any) -> UserSettings:
         async with self._sf() as s:
             obj = await s.get(UserSettings, user_id)
-            if obj:
-                return obj
-
-            obj = UserSettings(
-                user_id=user_id,
-                enabled=True,
-                ask_time_hhmm=self._app_settings.default_ask_time,
-                tz=self._app_settings.default_tz,
-            )
-            s.add(obj)
-            await s.commit()
-            return obj
-
-    async def set_enabled(self, user_id: int, enabled: bool) -> None:
-        async with self._sf() as s:
-            obj = await s.get(UserSettings, user_id)
-            if not obj:
+            if obj is None:
                 obj = UserSettings(
                     user_id=user_id,
-                    enabled=enabled,
+                    enabled=True,
                     ask_time_hhmm=self._app_settings.default_ask_time,
                     tz=self._app_settings.default_tz,
                 )
                 s.add(obj)
-            else:
-                obj.enabled = enabled
+            for name, value in values.items():
+                setattr(obj, name, value)
             await s.commit()
-
-    async def set_time(self, user_id: int, hhmm: str) -> None:
-        async with self._sf() as s:
-            obj = await s.get(UserSettings, user_id)
-            if not obj:
-                obj = UserSettings(
-                    user_id=user_id,
-                    enabled=True,
-                    ask_time_hhmm=hhmm,
-                    tz=self._app_settings.default_tz,
-                )
-                s.add(obj)
-            else:
-                obj.ask_time_hhmm = hhmm
-            await s.commit()
+            return obj
