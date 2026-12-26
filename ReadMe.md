@@ -55,6 +55,15 @@ Windows `JoyWatcher` с автозапуском при загрузке сер�
 Повторный запуск `install_and_run.bat` (например, после `git pull`) безопасно
 обновит venv/зависимости и перезапустит службу с новым кодом.
 
+**Обновить код:** `nssm restart JoyWatcher` бота не перезапускает, вотчер подхватывает уже работающий
+процесс со старым кодом. Нужно так:
+```
+git pull
+tools\nssm.exe stop JoyWatcher
+.venv\Scripts\python.exe scripts\watcher.py stop
+tools\nssm.exe start JoyWatcher
+```
+
 ## Управление службой
 ```
 tools\nssm.exe start JoyWatcher
