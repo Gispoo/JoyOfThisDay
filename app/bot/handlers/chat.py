@@ -23,16 +23,17 @@ _OLD_TIME_BUTTON = "⏰ Время напоминания:"
 HELLO = (
     "Каждый день я спрашиваю, что порадовало. Ответь сюда, и запись сохранится. "
     "Писать можно и без вопроса, в любой момент.\n\n"
-    "Все записи, поиск, время вопроса и остальное лежат в приложении: кнопка «Дневник» слева от поля ввода."
+    "Опечатался — поправь своё сообщение, запись поправится сама. Сменить день, удалить запись, найти старую "
+    "и настроить время вопроса можно в приложении: кнопка «Дневник» слева от поля ввода."
 )
 
 
-def saved_kb(entry: JoyEntry, today: date) -> InlineKeyboardMarkup:
-    yesterday = today - timedelta(days=1)
-    other, label = (today, "Это за сегодня") if entry.created_at.date() == yesterday else (yesterday, "Это за вчера")
+def saved_kb(entry: JoyEntry, today: date) -> InlineKeyboardMarkup | None:
+    """Кнопка нужна, только когда бот сам решил писать за вчера и мог ошибиться."""
+    if entry.created_at.date() != today - timedelta(days=1):
+        return None
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=label, callback_data=f"day:{entry.id}:{other.isoformat()}"),
-        InlineKeyboardButton(text="Убрать", callback_data=f"del:{entry.id}"),
+        InlineKeyboardButton(text="Нет, это за сегодня", callback_data=f"day:{entry.id}:{today.isoformat()}"),
     ]])
 
 
@@ -95,9 +96,9 @@ def build_chat_router(settings_service: SettingsService, joy_service: JoyService
             return
         s = await settings_service.ensure(call.from_user.id)
         today = diary_day(s.tz)
-        await _edit(call, f"Записал: {human(entry.created_at.date(), today)}.", saved_kb(entry, today))
+        await _edit(call, f"Записал: {human(entry.created_at.date(), today)}.")
 
-    @r.callback_query(F.data.startswith("del:"))
+    @r.callback_query(F.data.startswith("del:"))  # кнопка «Убрать» под старыми сообщениями
     async def remove(call: CallbackQuery):
         await joy_service.delete(call.from_user.id, int(call.data.split(":")[1]))
         await _edit(call, "Убрал из дневника.")
@@ -109,9 +110,10 @@ def build_chat_router(settings_service: SettingsService, joy_service: JoyService
     return r
 
 
-async def _edit(call: CallbackQuery, text: str, kb: InlineKeyboardMarkup | None = None) -> None:
+async def _edit(call: CallbackQuery, text: str) -> None:
+    """Меняет ответ бота, кнопки под ним при этом исчезают."""
     try:
-        await call.message.edit_text(text, reply_markup=kb)
+        await call.message.edit_text(text)
     except Exception:
         pass  # сообщение уже такое же или слишком старое, запись при этом изменена
     await call.answer()

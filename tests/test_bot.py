@@ -49,7 +49,7 @@ def chat(env):
     return say, press, session
 
 
-def test_any_text_is_saved_and_can_be_moved_or_removed(run):
+def test_any_text_is_saved_without_buttons(run):
     async def t(env):
         say, press, _ = chat(env)
         reply = await say("Гулял <b>долго</b> & рад", 10)
@@ -57,12 +57,38 @@ def test_any_text_is_saved_and_can_be_moved_or_removed(run):
         [e] = await env.joys.list_all(7)
         assert (e.text, e.created_at.date()) == ("Гулял <b>долго</b> & рад", today)
         assert reply.text.startswith("Записал: сегодня")
-        move, remove = (b.callback_data for b in reply.reply_markup.inline_keyboard[0])
-        await press(move)
-        assert (await env.joys.list_all(7))[0].created_at.date() == today - timedelta(days=1)
-        await press(remove)
+        assert reply.reply_markup is None
+    run(t)
+
+
+def test_answer_saved_for_yesterday_can_be_moved_once(run):
+    async def t(env):
+        say, press, _ = chat(env)
+        today = diary_day(TZ)
+        async with env.sf() as s:
+            await s.merge(PendingJoyPrompt(user_id=7, asked_at=datetime.utcnow() - timedelta(days=1)))
+            await s.commit()
+        reply = await say("Гулял", 10)
+        assert reply.text.startswith("Записал: вчера")
+        [[button]] = reply.reply_markup.inline_keyboard
+        edit = (await press(button.callback_data))[-2]
+        assert edit.text.startswith("Записал: сегодня") and edit.reply_markup is None
+        assert (await env.joys.list_all(7))[0].created_at.date() == today
+    run(t)
+
+
+def test_buttons_under_old_messages_work_and_disappear(run):
+    async def t(env):
+        say, press, _ = chat(env)
+        await say("Гулял", 10)
+        [e] = await env.joys.list_all(7)
+        yesterday = diary_day(TZ) - timedelta(days=1)
+        edit = (await press(f"day:{e.id}:{yesterday.isoformat()}"))[-2]
+        assert edit.text.startswith("Записал: вчера") and edit.reply_markup is None
+        assert (await env.joys.list_all(7))[0].created_at.date() == yesterday
+        assert (await press(f"del:{e.id}"))[-2].reply_markup is None
         assert not await env.joys.list_all(7)
-        assert "уже нет" in (await press(move))[-2].text
+        assert "уже нет" in (await press(f"day:{e.id}:{yesterday.isoformat()}"))[-2].text
     run(t)
 
 
